@@ -51,6 +51,9 @@ h1 { font-family: var(--serif); font-size: clamp(48px, 4.4vw, 68px); line-height
 .surface { background: var(--paper); border: 1px solid var(--border); border-radius: 15px; }
 .patch { min-width: 0; overflow: clip; }
 .viewport { min-height: 460px; height: clamp(460px, calc(100vh - 395px), 710px); position: relative; overflow: hidden; isolation: isolate; background: radial-gradient(ellipse at 48% 37%, #f5f4e4 0%, #e9ecda 42%, #d7dfc9 100%); }
+.viewport.walking {
+  background: linear-gradient(180deg, #d8e8e5 0%, #edf0de var(--walk-horizon, 42%), #c8d0b6 calc(var(--walk-horizon, 42%) + 22%), #bdc7a9 100%);
+}
 .viewport::after { pointer-events: none; content: ""; position: absolute; inset: 0; z-index: -1; opacity: .30; background-image: url("./grain.png"); mix-blend-mode: multiply; }
 #scene { display: block; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #scene:active { cursor: grabbing; }
@@ -62,6 +65,17 @@ h1 { font-family: var(--serif); font-size: clamp(48px, 4.4vw, 68px); line-height
 .scene-bottom { bottom: 15px; }
 .scene-top > *, .scene-bottom > * { pointer-events: auto; }
 .scene-tools { display: flex; align-items: center; gap: 6px; }
+.walk-controls { position: absolute; z-index: 2; left: 50%; bottom: 58px; transform: translateX(-50%); display: grid; justify-items: center; gap: 7px; width: max-content; max-width: calc(100% - 20px); pointer-events: none; }
+.walk-help { padding: 5px 9px; border-radius: 6px; background: #f8f8eced; color: #394b37; font-size: 11px; line-height: 1.3; text-align: center; }
+.walk-pad { display: flex; gap: 4px; padding: 3px; border: 1px solid #a5b19880; border-radius: 9px; background: #f8f8ece8; pointer-events: auto; }
+.walk-pad button { width: 33px; height: 32px; border: 0; border-radius: 5px; background: #dfe8cf; color: #30412a; font: 650 18px/1 system-ui, sans-serif; touch-action: none; user-select: none; }
+.walk-pad button:hover, .walk-pad button:active { background: #ccdcb8; }
+.walk-touch { display: none; }
+@media (pointer: coarse) {
+  .walk-keyboard { display: none; }
+  .walk-touch { display: inline; }
+  .walk-pad button { width: 40px; height: 40px; }
+}
 .scene-compass { display: inline-flex; align-items: center; gap: 5px; height: 36px; border-radius: 8px; padding: 0 8px; color: #465440; font-size: 11px; }
 .scene-compass span { display: inline-block; font: 700 18px/1 system-ui, sans-serif; width: 16px; text-align: center; }
 .view-switch, .weather, .scene-button, .viewport-calendar, .scene-compass { background: #f8f8ecde; border: 1px solid #a5b19864; box-shadow: 0 1px 3px #434d3912; }

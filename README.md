@@ -4,6 +4,12 @@ The 12 × 12 m temperate patch starts with a European plum, a common yew, a dog 
 
 Choose **Reset** and use **Patch size** to switch between 12 × 12 m, 6 × 6 m, and 2.4 × 2.4 m. To start on bare soil, choose **Start empty**. This clears plants and seeds while keeping the current climate settings. Choose **Sow seeds** and **Place on patch** to start a colony from one area. Plum can be sown on the 12 × 12 m patch, and yew on either of the two larger patches. The planted 6 × 6 m patch starts with one established dog rose.
 
+## Camera controls
+
+**Orbit** gives an outside perspective view. Drag to orbit, scroll to move the camera closer or farther away, and click a plant to inspect it. **Soil** shows the subsurface map.
+
+Choose **Walk** for an eye-level view. Use **WASD**, the arrow keys, or the on-screen arrows to move. Drag or use **Shift + arrow keys** to look around. The camera follows the ground inside the patch. Switch back to **Orbit** to return to your previous outside viewpoint. The reset-camera button resets the current view.
+
 ## Plum, moss, and yew
 
 Choose **Species → European plum → Inspect** to see the tree's organs, including individual leaves, flowers, live and fallen fruit, branches, and branching roots. The plum is based on the self-fertile ‘Victoria’ cultivar. Winter chilling and subsequent warmth open the buds. A single tree can set fruit, and visiting bees increase the chance of pollination. Fallen ripe plums leave one pit each, and some pits are carried farther by passing wildlife. Seedlings inherit varied traits within this simplified self-fertile plum model. [RHS cultivar profile](https://www.rhs.org.uk/plants/86954/prunus-domestica-victoria-d/details) · [European plum pollination field study](https://research.wur.nl/en/publications/flowering-and-pollination-studies-with-european-plum-prunus-domes/)

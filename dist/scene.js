@@ -10,6 +10,14 @@ const MAX_RAIN_DROPS = 1700;
 const BASE_GRID = 20;
 const initialAngle = -0.48;
 const initialElevation = 0.62;
+const orbitFov = 37;
+const walkFov = 59;
+const eyeHeight = 1.62;
+const walkSpeed = 1.35;
+const walkDirections = {
+  KeyW: 'forward', ArrowUp: 'forward', KeyS: 'back', ArrowDown: 'back',
+  KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+};
 const livingFoliage = new T.Color('#708a3e');
 const dryFoliage = new T.Color('#ae864b');
 const cloverHue = new T.Color('#9a4d79');
@@ -539,11 +547,18 @@ export class MeadowScene {
     this.canvas = canvas;
     this.onPick = onPick;
     this.scene = new T.Scene();
-    this.camera = new T.OrthographicCamera(-2, 2, 1.4, -1.4, .01, 45);
+    this.camera = new T.PerspectiveCamera(orbitFov, 1, .025, 100);
     this.angle = initialAngle;
     this.elevation = initialElevation;
     this.zoom = 1;
     this.center = new T.Vector3(0, 0.015, 0);
+    this.orbitBookmark = null;
+    this.walk = null;
+    this.walkKeys = new Set();
+    this.walkPointers = new Map();
+    this.walkTrunks = [];
+    this.walkLook = new T.Vector3();
+    this.viewport = canvas.closest('.viewport');
     this.renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.8));
     this.renderer.outputColorSpace = T.SRGBColorSpace;
@@ -706,6 +721,9 @@ export class MeadowScene {
     this.grid = grid;
     this.scale = grid / BASE_GRID;
     this.half = HALF * this.scale;
+    this.orbitBookmark = null;
+    this.walk = null;
+    this.walkTrunks = [];
     for (const mesh of [this.earthTop, this.earthSide, this.soilTop]) {
       mesh.scale.set(this.scale, 1, this.scale);
       mesh.updateMatrixWorld();
@@ -766,21 +784,44 @@ export class MeadowScene {
 
   updateCamera() {
     const aspect = this.size.x / this.size.y;
-    const distance = 6 * this.scale;
-    const range = Math.max(1.32, 1.78 / aspect) * this.scale / this.zoom;
-    Object.assign(this.camera, { left: -range * aspect, right: range * aspect, top: range, bottom: -range });
-    this.camera.updateProjectionMatrix();
-    this.camera.position.set(
-      this.center.x + Math.sin(this.angle) * Math.cos(this.elevation) * distance,
-      Math.sin(this.elevation) * distance + this.center.y,
-      this.center.z + Math.cos(this.angle) * Math.cos(this.elevation) * distance,
-    );
-    this.camera.lookAt(this.center);
+    const walking = this.view === 'walk';
+    const fov = walking ? walkFov : orbitFov;
+    if (this.camera.aspect !== aspect || this.camera.fov !== fov) {
+      this.camera.aspect = aspect;
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+    let bearing;
+    if (walking) {
+      const { x, z, yaw, pitch } = this.walk;
+      const y = this.heightAt(x, z) + eyeHeight;
+      this.camera.position.set(x, y, z);
+      this.walkLook.set(
+        x + Math.sin(yaw) * Math.cos(pitch),
+        y + Math.sin(pitch),
+        z + Math.cos(yaw) * Math.cos(pitch),
+      );
+      this.camera.lookAt(this.walkLook);
+      bearing = yaw - Math.PI;
+      const horizon = .5 + Math.tan(pitch) / (2 * Math.tan(walkFov * Math.PI / 360));
+      this.viewport.style.setProperty('--walk-horizon', `${T.MathUtils.clamp(horizon, 0, 1) * 100}%`);
+    } else {
+      const range = Math.max(1.52, 1.92 / aspect, 1.81 * Math.sin(this.elevation)) * this.scale;
+      const distance = range / (Math.tan(orbitFov * Math.PI / 360) * this.zoom);
+      this.camera.position.set(
+        this.center.x + Math.sin(this.angle) * Math.cos(this.elevation) * distance,
+        Math.sin(this.elevation) * distance + this.center.y,
+        this.center.z + Math.cos(this.angle) * Math.cos(this.elevation) * distance,
+      );
+      this.camera.lookAt(this.center);
+    }
     this.camera.updateMatrixWorld();
-    this.compassVector.set(0, 0, -1).transformDirection(this.camera.matrixWorldInverse);
-    const bearing = Math.atan2(this.compassVector.x, this.compassVector.y);
+    if (!walking) {
+      this.compassVector.set(0, 0, -1).transformDirection(this.camera.matrixWorldInverse);
+      bearing = Math.atan2(this.compassVector.x, this.compassVector.y);
+    }
     this.northNeedle.style.transform = `rotate(${bearing}rad)`;
-    const detail = this.scale / this.zoom > 1.65 ? 1 : 0;
+    const detail = !walking && this.scale / this.zoom > 1.65 ? 1 : 0;
     if (this.detail !== detail) {
       this.detail = detail;
       this.grass.forEach((mesh, i) => { mesh.geometry = this.grassGeometries[detail][i]; });
@@ -790,23 +831,93 @@ export class MeadowScene {
   }
 
   resetCamera() {
-    this.angle = this.view === 'soil' ? -0.37 : initialAngle;
-    this.elevation = this.view === 'soil' ? .96 : initialElevation;
-    this.zoom = 1;
-    this.center.set(0, this.grid >= 100 && this.view === 'surface' ? .58 : .015, 0);
-    this.updateCamera();
+    this.walkKeys.clear();
+    this.walkPointers.clear();
+    this.drag = null;
+    if (this.view === 'walk') {
+      const distance = this.half * .74;
+      this.walk = {
+        x: Math.sin(initialAngle) * distance,
+        z: Math.cos(initialAngle) * distance,
+        yaw: initialAngle + Math.PI,
+        pitch: -Math.atan2(eyeHeight - .48, distance),
+      };
+      this.moveWalk(0, 0);
+    } else {
+      this.angle = this.view === 'soil' ? -0.37 : initialAngle;
+      this.elevation = this.view === 'soil' ? .96 : initialElevation;
+      this.zoom = 1;
+      this.center.set(0, this.view === 'soil' ? .015 : -.105 * this.scale, 0);
+      this.updateCamera();
+    }
   }
 
   setView(view) {
+    if (view === this.view) return;
+    if (this.view === 'surface') {
+      this.orbitBookmark = { angle: this.angle, elevation: this.elevation, zoom: this.zoom, center: this.center.clone() };
+    }
+    this.walkKeys.clear();
+    this.walkPointers.clear();
+    this.drag = null;
     this.view = view;
     const soil = view === 'soil';
     this.surface.visible = this.earthTop.visible = !soil;
     this.soilItems.visible = soil;
     this.mark.visible = (this.highlight !== null || this.shrubSelection !== null) && !soil;
-    this.rain.visible = !soil && this.summary?.[1] > 0;
-    this.resetCamera();
+    this.rain.visible = !soil && this.summary?.[1] > .1;
+    if (view === 'walk' && this.walk) {
+      this.moveWalk(0, 0);
+    } else if (view === 'surface' && this.orbitBookmark) {
+      const { angle, elevation, zoom, center } = this.orbitBookmark;
+      Object.assign(this, { angle, elevation, zoom });
+      this.center.copy(center);
+      this.updateCamera();
+    } else {
+      this.resetCamera();
+    }
     if (soil && this.soil) this.drawSoil();
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  moveWalk(forward, sideways) {
+    const walk = this.walk;
+    const sin = Math.sin(walk.yaw), cos = Math.cos(walk.yaw);
+    let x = walk.x + forward * sin - sideways * cos;
+    let z = walk.z + forward * cos + sideways * sin;
+    const insetScale = (this.half - .18) / HALF;
+    for (const trunk of this.walkTrunks) {
+      const dx = x - trunk.x, dz = z - trunk.z;
+      const separation = Math.hypot(dx, dz);
+      if (separation < trunk.radius) {
+        const bearing = separation > .001 ? Math.atan2(dx, dz) : walk.yaw + Math.PI;
+        x = trunk.x + Math.sin(bearing) * trunk.radius;
+        z = trunk.z + Math.cos(bearing) * trunk.radius;
+      }
+    }
+    const bounded = edgePoint(x / insetScale, z / insetScale);
+    walk.x = bounded[0] * insetScale;
+    walk.z = bounded[1] * insetScale;
+    this.updateCamera();
+  }
+
+  advanceWalk(seconds) {
+    if (this.walkKeys.size === 0 && this.walkPointers.size === 0) return;
+    const directions = new Set([...this.walkKeys].map(key => walkDirections[key]));
+    for (const direction of this.walkPointers.values()) directions.add(direction);
+    const forward = Number(directions.has('forward')) - Number(directions.has('back'));
+    const sideways = Number(directions.has('right')) - Number(directions.has('left'));
+    const magnitude = Math.hypot(forward, sideways);
+    if (magnitude) {
+      const distance = walkSpeed * seconds / magnitude;
+      this.moveWalk(forward * distance, sideways * distance);
+    }
+  }
+
+  lookWalk(yaw, pitch) {
+    this.walk.yaw = yaw;
+    this.walk.pitch = T.MathUtils.clamp(pitch, -1.42, 1.42);
+    this.updateCamera();
   }
 
   setPlacement(active) {
@@ -818,7 +929,13 @@ export class MeadowScene {
     const canvas = this.canvas;
     canvas.addEventListener('pointerdown', e => {
       if (e.button !== 0 || this.drag) return;
-      this.drag = { x: e.clientX, y: e.clientY, angle: this.angle, elevation: this.elevation, id: e.pointerId };
+      const walking = this.view === 'walk';
+      canvas.focus({ preventScroll: true });
+      this.drag = {
+        x: e.clientX, y: e.clientY, id: e.pointerId, walking,
+        angle: walking ? this.walk.yaw : this.angle,
+        elevation: walking ? this.walk.pitch : this.elevation,
+      };
       canvas.setPointerCapture(e.pointerId);
     });
     canvas.addEventListener('pointermove', e => {
@@ -827,42 +944,108 @@ export class MeadowScene {
       const dy = e.clientY - this.drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 5) this.drag.moved = true;
       if (!this.drag.moved) return;
-      this.angle = this.drag.angle - dx * .007;
-      this.elevation = Math.max(.25, Math.min(1.48, this.drag.elevation + dy * .0058));
-      this.updateCamera();
+      if (this.drag.walking) {
+        this.lookWalk(this.drag.angle - dx * .005, this.drag.elevation - dy * .005);
+      } else {
+        this.angle = this.drag.angle - dx * .007;
+        this.elevation = T.MathUtils.clamp(this.drag.elevation + dy * .0058, .25, 1.48);
+        this.updateCamera();
+      }
     });
     canvas.addEventListener('pointerup', e => {
       if (!this.drag || this.drag.id !== e.pointerId) return;
-      if (!this.drag.moved) this.pick(e.clientX, e.clientY);
+      const moved = this.drag.moved;
       this.drag = null;
+      if (!moved) this.pick(e.clientX, e.clientY);
     });
-    canvas.addEventListener('pointercancel', () => { this.drag = null; });
+    const endDrag = e => {
+      if (this.drag?.id === e.pointerId) this.drag = null;
+    };
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('lostpointercapture', endDrag);
     canvas.addEventListener('wheel', e => {
+      if (this.view === 'walk') return;
       e.preventDefault();
       this.changeZoom(Math.exp(-e.deltaY * 0.0014), e.clientX, e.clientY);
     }, { passive: false });
-    canvas.addEventListener('keydown', e => {
-      const actions = {
-        ArrowLeft: () => { this.angle += .15; }, ArrowRight: () => { this.angle -= .15; },
-        ArrowUp: () => { this.elevation = Math.min(1.48, this.elevation + .1); },
-        ArrowDown: () => { this.elevation = Math.max(.25, this.elevation - .1); },
-        '+': () => this.changeZoom(1.14), '=': () => this.changeZoom(1.14), '-': () => this.changeZoom(.88),
-        Enter: () => {
-          const box = canvas.getBoundingClientRect();
-          this.pick(box.x + box.width / 2, box.y + box.height / 2);
-        },
-      };
-      if (!actions[e.key]) return;
-      e.preventDefault();
-      actions[e.key]();
-      this.updateCamera();
+    canvas.addEventListener('keydown', e => this.cameraKey(e));
+    const clearInputs = () => {
+      this.walkKeys.clear();
+      this.walkPointers.clear();
+      this.drag = null;
+    };
+    canvas.addEventListener('blur', () => this.walkKeys.clear());
+    window.addEventListener('keyup', e => this.walkKeys.delete(e.code || e.key));
+    window.addEventListener('blur', clearInputs);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clearInputs();
     });
+
+    for (const button of this.viewport.querySelectorAll('[data-walk-direction]')) {
+      const direction = button.dataset.walkDirection;
+      const step = () => {
+        if (this.view !== 'walk') return;
+        const forward = direction === 'forward' ? 1 : direction === 'back' ? -1 : 0;
+        const sideways = direction === 'right' ? 1 : direction === 'left' ? -1 : 0;
+        this.moveWalk(forward * .16, sideways * .16);
+      };
+      button.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || this.view !== 'walk') return;
+        e.preventDefault();
+        canvas.focus({ preventScroll: true });
+        button.setPointerCapture(e.pointerId);
+        this.walkPointers.set(e.pointerId, direction);
+        step();
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        button.addEventListener(type, e => this.walkPointers.delete(e.pointerId));
+      }
+      button.addEventListener('click', e => {
+        if (e.detail === 0) step();
+      });
+    }
+  }
+
+  cameraKey(e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const box = this.canvas.getBoundingClientRect();
+      this.pick(box.x + box.width / 2, box.y + box.height / 2);
+      return;
+    }
+    const key = e.code || e.key;
+    if (this.view === 'walk') {
+      if (!walkDirections[key]) return;
+      e.preventDefault();
+      if (e.shiftKey && key.startsWith('Arrow')) {
+        this.walkKeys.delete(key);
+        const yaw = key === 'ArrowLeft' ? .105 : key === 'ArrowRight' ? -.105 : 0;
+        const pitch = key === 'ArrowUp' ? .085 : key === 'ArrowDown' ? -.085 : 0;
+        this.lookWalk(this.walk.yaw + yaw, this.walk.pitch + pitch);
+      } else {
+        this.walkKeys.add(key);
+      }
+      return;
+    }
+    switch (e.key) {
+      case 'ArrowLeft': this.angle += .15; break;
+      case 'ArrowRight': this.angle -= .15; break;
+      case 'ArrowUp': this.elevation = Math.min(1.48, this.elevation + .1); break;
+      case 'ArrowDown': this.elevation = Math.max(.25, this.elevation - .1); break;
+      case '+':
+      case '=': this.changeZoom(1.14); e.preventDefault(); return;
+      case '-': this.changeZoom(.88); e.preventDefault(); return;
+      default: return;
+    }
+    e.preventDefault();
+    this.updateCamera();
   }
 
   changeZoom(by, x, y) {
     const anchor = x === undefined ? null : this.pointerRay(x, y).ray.intersectPlane(this.groundPlane, new T.Vector3());
     this.zoom = Math.min(4.7 * this.scale, Math.max(.65, this.zoom * by));
-    if (this.zoom <= 1) this.center.set(0, .015, 0);
+    if (this.zoom <= 1) this.center.set(0, this.view === 'soil' ? .015 : -.105 * this.scale, 0);
     this.updateCamera();
     if (anchor && this.zoom > 1) {
       const target = this.pointerRay(x, y).ray.intersectPlane(this.groundPlane, new T.Vector3());
@@ -900,6 +1083,7 @@ export class MeadowScene {
       const flower = d[i + 3] && d[i + 4] === 3;
       const height = this.heightAt(d[i], d[i + 1]) + h * (flower ? 1 : .53);
       this.vector.set(d[i], height, d[i + 1]).project(this.camera);
+      if (this.vector.z < -1 || this.vector.z > 1) continue;
       const dist = Math.hypot((this.vector.x - pointer.x) * box.width / 2, (this.vector.y - pointer.y) * box.height / 2);
       const score = dist - (flower ? 8 : 0) + this.vector.z * 3;
       if (score < best) { best = score; nearest = d[i + 7]; }
@@ -911,6 +1095,7 @@ export class MeadowScene {
       const x = (r[i + 2] + r[i + 5]) / 2, z = (r[i + 4] + r[i + 7]) / 2;
       const base = (r[i + 3] + r[i + 6]) / 2;
       this.vector.set(x, this.heightAt(x, z) + base, z).project(this.camera);
+      if (this.vector.z < -1 || this.vector.z > 1) continue;
       const distance = Math.hypot((this.vector.x - pointer.x) * box.width / 2, (this.vector.y - pointer.y) * box.height / 2);
       const score = distance - (part === ROSE_PART.flower ? 12 : 7) + this.vector.z * 3;
       if (score < best) { best = score; rose = r[i]; }
@@ -968,6 +1153,7 @@ export class MeadowScene {
 
   resetRun(empty) {
     this.emptyRun = empty;
+    this.walk = null;
     this.initialLitter.visible = !empty;
     this.debrisStarts.clear();
     this.fallingPieces = [];
@@ -999,7 +1185,7 @@ export class MeadowScene {
     this.ambient.intensity = T.MathUtils.lerp(1.64, 1.58, cloudCover);
     this.sun.position.set(-4.6 + solarHeight, 3.8 + solarHeight * 2.3, 3.35 - solarHeight * 0.7).multiplyScalar(this.scale);
     this.earthTop.material.color.setScalar(.93 - summary[12] * .3);
-    this.rain.visible = this.view === 'surface' && rain > 0.1;
+    this.rain.visible = this.view !== 'soil' && rain > 0.1;
     this.windy.userData.wind.value = summary[4];
 
     for (const mesh of this.plantMeshes) mesh.count = 0;
@@ -1068,6 +1254,7 @@ export class MeadowScene {
     const drops = new Map();
     this.fallingPieces = [];
     const d = this.shrubs;
+    this.walkTrunks = [];
     const bark = new T.Color('#756047');
     const youngWood = new T.Color('#6d743f');
     const deadWood = new T.Color('#93704b');
@@ -1113,6 +1300,12 @@ export class MeadowScene {
       if (part === ROSE_PART.branch || part === ROSE_PART.root) {
         const root = part === ROSE_PART.root;
         const tip = [d[i + 5], d[i + 6], d[i + 7]];
+        if (!root && y < .15 && tip[1] > .58 && size > .062) {
+          const foot = (.27 - y) / (tip[1] - y);
+          this.walkTrunks.push({
+            x: T.MathUtils.lerp(x, tip[0], foot), z: T.MathUtils.lerp(z, tip[2], foot), radius: size + .18,
+          });
+        }
         const at = t => {
           const px = T.MathUtils.lerp(x, tip[0], t), pz = T.MathUtils.lerp(z, tip[2], t);
           const height = this.heightAt(px, pz);
@@ -1364,12 +1557,14 @@ export class MeadowScene {
     const dt = t - this.snapshotTime;
     if (this.rain.visible) {
       const n = Math.min(MAX_RAIN_DROPS, Math.ceil(Math.max(20, s[1] * 23) * this.scale ** 2));
+      const height = this.view === 'walk' ? 3.1 : 1.54;
+      const rainSpread = Math.max(2, height);
       this.rain.geometry.setDrawRange(0, n * 2);
       for (let i = 0; i < n; i++) {
         const a = i * 3;
         const x = (this.rainOffsets[a] - .5) * 3.7 * this.scale;
         const z = (this.rainOffsets[a + 1] - .5) * 3.3 * this.scale;
-        const y = 1.54 - ((t * (1.1 + s[4] * .8) + this.rainOffsets[a + 2] * 2.0) % 1.6);
+        const y = height - ((t * (1.1 + s[4] * .8) + this.rainOffsets[a + 2] * rainSpread) % (height + .06));
         const o = i * 6;
         this.rainPoints[o] = x + y * .22;
         this.rainPoints[o + 1] = y;
@@ -1382,7 +1577,7 @@ export class MeadowScene {
     }
 
     const bee = this.visitor.bee;
-    bee.visible = this.view === 'surface' && s[5] > 0 && dt < 1.42;
+    bee.visible = this.view !== 'soil' && s[5] > 0 && dt < 1.42;
     if (bee.visible) {
       const r = Math.max(.05, Math.abs(dt - .60) ** 1.38 * 1.95);
       bee.position.set(s[25] + Math.sin(dt * 6.0) * r, s[33] + .09 + r * .31 + Math.sin(dt * 9) * .048, s[26] + Math.cos(dt * 6.0) * r);
@@ -1390,7 +1585,7 @@ export class MeadowScene {
       for (let k = 0; k < 2; k++) this.visitor.wings[k].rotation.z = (k ? -1 : 1) * Math.sin(dt * 90) * .83;
     }
     const bird = this.bird.bird;
-    bird.visible = this.view === 'surface' && Math.abs(s[27]) < this.half && dt < 1.62;
+    bird.visible = this.view !== 'soil' && Math.abs(s[27]) < this.half && dt < 1.62;
     if (bird.visible) {
       const x = (dt / 1.62 - .5) * 3.6 * this.scale;
       bird.position.set(s[27] + x, .12 + Math.abs(x) * .53, s[28] + x * .43);
@@ -1401,8 +1596,11 @@ export class MeadowScene {
 
   frame(ms) {
     requestAnimationFrame(t => this.frame(t));
-    if (document.hidden || this.fastForward || ms - this.lastFrame < 19) return;
+    const walking = this.view === 'walk';
+    if (document.hidden || this.fastForward || ms - this.lastFrame < (walking ? 14 : 19)) return;
+    const seconds = Math.min(.05, (ms - this.lastFrame) / 1000);
     this.lastFrame = ms;
+    if (walking) this.advanceWalk(seconds);
     const now = ms / 1000;
     this.windy.userData.time.value = this.motion ? now : 0;
     this.animateWeather(this.motion ? now : this.snapshotTime + .5);
@@ -1416,7 +1614,7 @@ export class MeadowScene {
       this.put(this.air, null, pose(x + drift, y, z + drift * .4, .006, .009, .005, f * 13, f * 6, 0));
     }
     this.uploadInstances(this.air);
-    if (this.hasMovingDebris && this.view === 'surface') {
+    if (this.hasMovingDebris && this.view !== 'soil') {
       this.drawFallingDebris(now);
       this.renderer.shadowMap.needsUpdate = true;
     }

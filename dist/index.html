@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f6f6ef">
 <title>Meadow Simulator</title>
 <meta name="description" content="Simulate the growth, weather and soil biology of a small meadow.">
-<link rel="stylesheet" href="./style.css?v=9">
+<link rel="stylesheet" href="./style.css?v=10">
 </head>
 <body>
 <header class="masthead">
@@ -32,7 +32,8 @@
         <canvas id="scene" tabindex="0" aria-label="Interactive 3D meadow. Drag to orbit, scroll to zoom, or click to inspect."></canvas>
         <div class="scene-top">
           <div class="view-switch" role="group" aria-label="Patch view">
-            <button type="button" class="active" id="surface" aria-pressed="true"><span data-icon="terrain"></span> Surface</button>
+            <button type="button" class="active" id="surface" aria-pressed="true"><span data-icon="terrain"></span> Orbit</button>
+            <button type="button" id="walk" aria-pressed="false"><span data-icon="walk"></span> Walk</button>
             <button type="button" id="soil" aria-pressed="false"><span data-icon="layers"></span> Soil</button>
           </div>
           <div class="viewport-calendar"><strong id="viewport-date">June 6</strong><span id="viewport-year">Year 1</span></div>
@@ -40,6 +41,18 @@
         </div>
         <div class="scene-message" id="scene-message" hidden></div>
         <div class="soil-key" id="soil-key" hidden><span>Dry</span><i></i><span>Wet</span></div>
+        <div class="walk-controls" id="walk-controls" hidden>
+          <div class="walk-help" id="walk-help">
+            <span class="walk-keyboard">WASD or arrows to move · Drag or Shift + arrows to look</span>
+            <span class="walk-touch">Hold arrows to move · Drag to look</span>
+          </div>
+          <div class="walk-pad" role="group" aria-label="Walk controls">
+            <button type="button" data-walk-direction="left" aria-label="Move left">←</button>
+            <button type="button" data-walk-direction="forward" aria-label="Move forward">↑</button>
+            <button type="button" data-walk-direction="back" aria-label="Move backward">↓</button>
+            <button type="button" data-walk-direction="right" aria-label="Move right">→</button>
+          </div>
+        </div>
         <div class="scene-bottom">
           <div class="weather" id="weather"><span data-icon="sun"></span><span id="weather-text">Clear</span><i></i><span id="weather-temp">22°C</span></div>
           <div class="scene-tools">
@@ -166,6 +179,6 @@
   </div>
 </dialog>
 <div class="toast" id="toast" role="status" hidden></div>
-<script type="module" src="./app.js?v=9"></script>
+<script type="module" src="./app.js?v=10"></script>
 </body>
 </html>

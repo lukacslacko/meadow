@@ -1,4 +1,4 @@
-import { MeadowScene } from './scene.js?v=9';
+import { MeadowScene } from './scene.js?v=10';
 import { NativeSimulation } from './native.js?v=9';
 import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE } from './model-layout.js?v=9';
 
@@ -8,6 +8,7 @@ const icons = {
   seed: '<path d="M19 5c-3-2-10 0-13 4-3 4-1 8 2 9 4 1 10-5 11-13Z"/><path d="M7 17c2-4 5-6 9-8"/>',
   ruler: '<path d="M4 14 14 4l6 6-10 10Z"/><path d="m11 7 2 2m1-5 2 2M8 10l2 2m-5 1 2 2"/>',
   terrain: '<path d="M3 17h18M4 14l5-5 4 4 2-2 5 3M16.5 8a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z"/>',
+  walk: '<circle cx="13" cy="4.5" r="1.7"/><path d="m7 12 3-2 2-2 2 2 3 1m-5-3-1 6 3 2 1 4m-4-6-2 4-2 2"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
   expand: '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5"/>',
   collapse: '<path d="M4 9h5V4m11 5h-5V4m0 16v-5h5M4 15h5v5"/>',
@@ -333,15 +334,27 @@ function clock(now) {
 
 function switchView(view) {
   if (!scene) return;
-  for (const type of ['surface', 'soil']) {
+  for (const type of ['surface', 'walk', 'soil']) {
     $(type).classList.toggle('active', view === type);
     $(type).setAttribute('aria-pressed', String(view === type));
   }
-  if (view === 'soil') place(null);
+  const walking = view === 'walk';
+  if (view !== 'surface') place(null);
   $('soil-key').hidden = view !== 'soil';
+  $('walk-controls').hidden = !walking;
+  $('viewport').classList.toggle('walking', walking);
+  const canvas = $('scene');
+  const label = walking ? 'Meadow at eye level' : view === 'soil'
+    ? 'Interactive soil map. Drag to orbit, scroll to zoom, or click to sample.'
+    : 'Interactive 3D meadow. Drag to orbit, scroll to zoom, or click to inspect.';
+  canvas.setAttribute('aria-label', label);
+  if (walking) canvas.setAttribute('aria-describedby', 'walk-help');
+  else canvas.removeAttribute('aria-describedby');
   scene.setView(view);
+  if (walking) canvas.focus({ preventScroll: true });
 }
 $('surface').addEventListener('click', () => switchView('surface'));
+$('walk').addEventListener('click', () => switchView('walk'));
 $('soil').addEventListener('click', () => switchView('soil'));
 $('camera').addEventListener('click', () => scene?.resetCamera());
 
@@ -406,6 +419,7 @@ function resetPatch(empty) {
   scene.resetRun(empty);
   worker.postMessage({ type: 'reset', values: conditions(), empty, grid: +$('patch-size').value });
   switchView('surface');
+  scene.resetCamera();
   showTab('environment');
   $('reset-dialog').close();
   tell(empty ? 'Patch cleared. Sow seeds to begin.' : 'Meadow reset');
