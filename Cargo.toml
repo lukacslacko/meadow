@@ -1,0 +1,17 @@
+[package]
+name = "meadow_sim"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.12"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"

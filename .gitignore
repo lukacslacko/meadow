@@ -1,0 +1,5 @@
+target/
+*.tgz
+.DS_Store
+
+.openai/

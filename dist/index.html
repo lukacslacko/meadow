@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f6ef">
+<title>Meadow Simulator</title>
+<meta name="description" content="Simulate the growth, weather and soil biology of a small meadow.">
+<link rel="stylesheet" href="./style.css?v=8">
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="wordmark"><span class="mark" data-icon="sprout"></span><span>Forest Simulator</span></div>
+    <div class="header-actions">
+      <button class="button subtle" id="reset"><span data-icon="reset"></span><span>Reset</span></button>
+      <button class="button primary" id="sow"><span data-icon="seed"></span><span>Sow seeds</span></button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="intro">
+    <div>
+      <h1>Meadow patch</h1>
+      <p class="subtitle"><span data-icon="ruler"></span><span id="patch-dimensions">12 × 12 m</span> <span class="separator"></span> Temperate meadow</p>
+    </div>
+    <div class="run-state" id="run-state"><span></span><span id="run-text">Loading simulation</span></div>
+  </div>
+  <div class="workspace">
+    <section class="patch surface" aria-label="Meadow view">
+      <div class="viewport" id="viewport">
+        <canvas id="scene" tabindex="0" aria-label="Interactive 3D meadow. Drag to orbit, scroll to zoom, or click to inspect."></canvas>
+        <div class="scene-top">
+          <div class="view-switch" role="group" aria-label="Patch view">
+            <button type="button" class="active" id="surface" aria-pressed="true"><span data-icon="terrain"></span> Surface</button>
+            <button type="button" id="soil" aria-pressed="false"><span data-icon="layers"></span> Soil</button>
+          </div>
+          <div class="viewport-calendar"><strong id="viewport-date">June 6</strong><span id="viewport-year">Year 1</span></div>
+          <button class="scene-button icon-only" id="expand" title="Expand meadow view" aria-label="Expand meadow view"><span data-icon="expand"></span></button>
+        </div>
+        <div class="scene-message" id="scene-message" hidden></div>
+        <div class="soil-key" id="soil-key" hidden><span>Dry</span><i></i><span>Wet</span></div>
+        <div class="scene-bottom">
+          <div class="weather" id="weather"><span data-icon="sun"></span><span id="weather-text">Clear</span><i></i><span id="weather-temp">22°C</span></div>
+          <div class="scene-tools">
+            <div class="scene-compass" title="North" aria-label="North on the patch"><span id="north-needle" aria-hidden="true">↑</span><strong aria-hidden="true">N</strong></div>
+            <button class="scene-button icon-only" id="camera" title="Reset camera" aria-label="Reset camera"><span data-icon="focus"></span></button>
+          </div>
+        </div>
+      </div>
+      <div class="metrics" aria-label="Population and soil">
+        <div class="metric"><span class="metric-icon leaf-color" data-icon="grass"></span><div><strong id="grass-count">—</strong><span>Grass shoots</span></div></div>
+        <div class="metric"><span class="metric-icon bloom-color" data-icon="flower"></span><div><strong id="flower-count">—</strong><span>Flowers in bloom</span></div></div>
+        <div class="metric"><span class="metric-icon seed-color" data-icon="seed"></span><div><strong id="seed-count">—</strong><span>Seed bank</span></div></div>
+        <div class="metric"><span class="metric-icon wet-color" data-icon="drop"></span><div><strong id="water-count">—</strong><span>Soil moisture</span></div></div>
+      </div>
+    </section>
+    <aside class="workspace-side surface" aria-label="Meadow controls">
+      <div class="tabs" role="tablist" aria-label="Meadow controls">
+        <button type="button" role="tab" id="environment-tab" aria-controls="environment-pane" aria-selected="true"><span data-icon="sliders"></span>Environment</button>
+        <button type="button" role="tab" id="species-tab" aria-controls="species-pane" aria-selected="false"><span data-icon="leaf"></span>Species</button>
+      </div>
+      <section id="environment-pane" role="tabpanel" aria-labelledby="environment-tab">
+        <div class="side-content">
+          <h2>Growing conditions</h2>
+          <div id="sliders">
+            <label class="slider-row"><span class="slider-label"><span data-icon="drop"></span>Rainfall</span><output id="rainfall-out" for="rainfall">62%</output><input id="rainfall" type="range" min="0" max="100" value="62" aria-label="Rainfall"></label>
+            <label class="slider-row"><span class="slider-label"><span data-icon="sun"></span>Sunlight</span><output id="sunlight-out" for="sunlight">76%</output><input id="sunlight" type="range" min="0" max="100" value="76" aria-label="Sunlight"></label>
+            <label class="slider-row"><span class="slider-label"><span data-icon="thermo"></span>Mean temperature</span><output id="temperature-out" for="temperature">13°C</output><input id="temperature" type="range" min="-5" max="32" value="13" aria-label="Mean annual temperature"></label>
+            <label class="slider-row"><span class="slider-label"><span data-icon="bee"></span>Bee activity</span><output id="bees-out" for="bees">58%</output><input id="bees" type="range" min="0" max="100" value="58" aria-label="Bee activity"></label>
+          </div>
+          <div class="rule"></div>
+          <h2>Soil activity</h2>
+          <div class="soil-rows">
+            <div><span data-icon="worm"></span><span>Earthworms</span><strong id="worm-count">—</strong></div>
+            <div><span data-icon="microbe"></span><span>Decomposers</span><strong id="microbes">—</strong></div>
+            <div><span data-icon="layers"></span><span>Soil organic matter</span><strong id="humus">—</strong></div>
+          </div>
+          <details class="lifecycle">
+            <summary>Lifecycle totals</summary>
+            <dl>
+              <div><dt>Seeds landed</dt><dd id="landed">—</dd></div>
+              <div><dt>Seeds germinated</dt><dd id="germinated">—</dd></div>
+              <div><dt>Rhizome shoots</dt><dd id="clones">—</dd></div>
+              <div><dt>Flowers pollinated</dt><dd id="pollinations">—</dd></div>
+              <div><dt>Plants died</dt><dd id="deaths">—</dd></div>
+              <div><dt>Worms taken by birds</dt><dd id="birds">—</dd></div>
+            </dl>
+          </details>
+        </div>
+      </section>
+      <section id="species-pane" role="tabpanel" aria-labelledby="species-tab" hidden>
+        <div class="side-content">
+          <h2>Plants in the patch</h2>
+          <div id="species-list" class="species-list"></div>
+          <div class="rule"></div>
+          <div id="inspect" class="inspect">
+            <h2>Inspect a plant</h2>
+            <p>Click a plant to see its age, growth stage and inherited traits.</p>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <section class="timeline surface" aria-label="Simulation timeline">
+    <div class="time-controls">
+      <button class="play icon-only" id="play" aria-label="Play" title="Play"><span data-icon="play"></span></button>
+      <button class="scene-button next icon-only" id="step" aria-label="Advance one day" title="Advance one day"><span data-icon="step"></span></button>
+      <div class="calendar"><strong id="date">June 6</strong><span id="year">Year 1</span></div>
+    </div>
+    <div class="year-track">
+      <div class="seasons" aria-label="Seasons">
+        <div class="winter"><span>Winter</span></div><div class="spring"><span>Spring</span></div><div class="summer current"><span>Summer</span></div><div class="autumn"><span>Autumn</span></div><div class="winter after"><span>Winter</span></div>
+      </div>
+      <div class="tracks" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><i id="today"></i></div>
+    </div>
+    <div class="clock-controls">
+      <label class="speed">
+        <span class="speed-label">Speed</span>
+        <select id="speed" aria-label="Simulation speed">
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option>
+          <option value="2">2×</option><option value="5">5×</option><option value="20">20×</option>
+          <option value="100">100×</option><option value="365">365×</option>
+        </select>
+        <span data-icon="chevron"></span>
+      </label>
+      <button class="button jump" id="jump"><span data-icon="time"></span>Jump ahead</button>
+    </div>
+  </section>
+</main>
+<dialog id="sow-dialog" aria-labelledby="sow-heading">
+  <div class="dialog-inner">
+    <div class="dialog-heading"><h2 id="sow-heading">Sow seeds</h2><button class="scene-button icon-only" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+    <label class="field">Species <select id="seed-species"><option value="0">Meadow grass</option><option value="1">Oxeye daisy</option><option value="2">Red clover</option><option value="3">Dog rose</option><option value="4">European plum</option><option value="5">Common yew</option></select></label>
+    <label class="field">Number of seeds <input id="seed-amount" type="number" min="1" max="500" value="35" step="1" required></label>
+    <div class="rule"></div>
+    <h3>Inherited traits</h3>
+    <div id="genome-controls"></div>
+    <div class="dialog-actions"><button class="button subtle" id="place-seeds">Place on patch</button><button class="button primary" id="broadcast">Scatter seeds</button></div>
+  </div>
+</dialog>
+<dialog id="jump-dialog" aria-labelledby="jump-heading">
+  <div class="dialog-inner">
+    <div class="dialog-heading"><h2 id="jump-heading">Jump ahead</h2><button class="scene-button icon-only" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+    <label class="field" id="cpu-settings" hidden>CPU threads <select id="cpu-threads"></select></label>
+    <div class="jump-options"><button class="button subtle" data-days="30">30 days</button><button class="button subtle" data-days="365">1 year</button><button class="button subtle" data-days="3650">10 years</button><button class="button subtle" data-days="36500">100 years</button></div>
+    <div id="jump-progress" hidden><progress id="progress" max="100" value="0"></progress><p id="progress-text" role="status"></p><button class="button subtle" id="stop-jump">Stop here</button></div>
+  </div>
+</dialog>
+<dialog id="reset-dialog" aria-labelledby="reset-heading">
+  <div class="dialog-inner">
+    <div class="dialog-heading"><h2 id="reset-heading">Reset the patch?</h2><button class="scene-button icon-only" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+    <label class="field">Patch size
+      <select id="patch-size">
+        <option value="100" selected>12 × 12 m</option>
+        <option value="50">6 × 6 m</option>
+        <option value="20">2.4 × 2.4 m</option>
+      </select>
+    </label>
+    <p>Start over with the original meadow or bare soil. Starting empty keeps your current climate settings.</p>
+    <div class="dialog-actions">
+      <button class="button subtle" data-close>Cancel</button>
+      <button class="button subtle" id="start-empty">Start empty</button>
+      <button class="button primary" id="confirm-reset">Reset meadow</button>
+    </div>
+  </div>
+</dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<script type="module" src="./app.js?v=8"></script>
+</body>
+</html>
