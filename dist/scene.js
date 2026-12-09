@@ -1,7 +1,7 @@
 import * as T from './vendor/three.module.min.js';
-import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE } from './model-layout.js?v=8';
-import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=8';
-import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=8';
+import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE } from './model-layout.js?v=9';
+import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=9';
+import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=9';
 
 const SIZE = 2.4;
 const HALF = SIZE / 2;
@@ -260,11 +260,11 @@ function pose(x, y, z, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) {
     orientation.setFromEuler(angles.set(rx, ry, rz)), dimensions.set(sx, sy, sz));
 }
 
-function axisPose(a, b, radius) {
+function axisPose(a, b, radius, lengthScale = 1.02) {
   axisVector.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
   const length = Math.max(.001, axisVector.length());
   return transform.compose(translation.set((a[0] + b[0]) * .5, (a[1] + b[1]) * .5, (a[2] + b[2]) * .5),
-    orientation.setFromUnitVectors(up, axisVector.divideScalar(length)), dimensions.set(radius, length * 1.02, radius));
+    orientation.setFromUnitVectors(up, axisVector.divideScalar(length)), dimensions.set(radius, length * lengthScale, radius));
 }
 
 function leafyStem(kind) {
@@ -643,16 +643,17 @@ export class MeadowScene {
 
     const dryLeaves = new T.MeshStandardMaterial({ vertexColors: true, roughness: .96, side: T.DoubleSide });
     const litterLeaf = roseLeaf(true);
+    const fallenWood = new T.CylinderGeometry(.68, 1, 1, 10);
     this.groundDebris = {
       leaf: instanced(this.surface, litterLeaf, dryLeaves, 10000, false),
-      wood: instanced(this.surface, stemGeometry, hardwood, 6000),
+      wood: instanced(this.surface, fallenWood, hardwood, 6000),
       broadleaf: instanced(this.surface, broadleaf, bareLeaf, 26000, false),
       needle: instanced(this.surface, needle, bareLeaf, 18000, false),
       fruit: instanced(this.surface, plums, fruitSkin, 1800, false),
     };
     this.fallingDebris = {
       leaf: instanced(this.surface, litterLeaf, dryLeaves, 2300, false),
-      wood: instanced(this.surface, stemGeometry, hardwood, 1600),
+      wood: instanced(this.surface, fallenWood, hardwood, 1600),
       broadleaf: instanced(this.surface, broadleaf, bareLeaf, 10000, false),
       needle: instanced(this.surface, needle, bareLeaf, 6000, false),
       fruit: instanced(this.surface, plums, fruitSkin, 800, false),
@@ -1219,13 +1220,40 @@ export class MeadowScene {
       return;
     }
 
-    const a = point(2, 14, size * .73);
-    const b = point(5, 17, size * .45);
-    const mid = a.map((value, n) => (value + b[n]) * .5);
-    mid[1] += T.MathUtils.lerp(angle * .25, Math.min(.029, angle * .12), progress);
+    const [a, b] = this.woodFallAxis(d, i, progress, size);
     color.set('#ad8462').multiplyScalar(.60 + .40 * mass + .12 * variation);
-    this.put(meshes.wood, color, axisPose(a, mid, size));
-    this.put(meshes.wood, color, axisPose(mid, b, size * .69));
+    this.put(meshes.wood, color, axisPose(a, b, size, 1));
+  }
+
+  woodFallAxis(data, i, progress, radius) {
+    const settledBase = [data[i + 14], data[i + 15], data[i + 16]];
+    const settledTip = [data[i + 17], data[i + 18], data[i + 19]];
+    if (progress === 1) return [settledBase, settledTip];
+
+    const start = offset => {
+      const x = data[i + offset], z = data[i + offset + 2];
+      return new T.Vector3(x, data[i + offset + 1] + this.heightAt(x, z), z);
+    };
+    const base = start(2), tip = start(5);
+    const landingBase = new T.Vector3(...settledBase);
+    const landing = new T.Vector3(...settledTip).sub(landingBase);
+    const initial = tip.sub(base);
+    const length = T.MathUtils.lerp(initial.length(), landing.length(), progress);
+    initial.normalize();
+    landing.normalize();
+    const rotation = new T.Quaternion().setFromUnitVectors(initial, landing);
+    const direction = initial.applyQuaternion(new T.Quaternion().slerp(rotation, progress));
+    base.lerp(landingBase, progress);
+    const end = base.clone().addScaledVector(direction, length);
+
+    // While the axis rotates, keep the lower end above the terrain. At rest
+    // both endpoints come from the simulation's terrain and wood contacts.
+    const clearance = radius * Math.sqrt(Math.max(0, 1 - direction.y ** 2));
+    const lift = Math.max(0, this.heightAt(base.x, base.z) + clearance - base.y,
+      this.heightAt(end.x, end.z) + clearance * .68 - end.y);
+    base.y += lift;
+    end.y += lift;
+    return [base.toArray(), end.toArray()];
   }
 
   drawFallingDebris(time) {
@@ -1233,7 +1261,9 @@ export class MeadowScene {
     for (const mesh of Object.values(this.fallingDebris)) mesh.count = 0;
     for (const { i, start } of this.fallingPieces) {
       const leaf = this.shrubs[i + 1] === ROSE_PART.leafLitter;
-      const duration = leaf ? .73 + .51 * hash(this.shrubs[i + 13]) : .66;
+      const wood = this.shrubs[i + 1] === ROSE_PART.woodLitter;
+      const duration = leaf ? .73 + .51 * hash(this.shrubs[i + 13])
+        : wood ? .61 + Math.min(.57, this.shrubs[i + 8] * 3.0) : .66;
       const progress = T.MathUtils.clamp((time - start) / duration, 0, 1);
       this.drawDebris(this.fallingDebris, i, progress ** (leaf ? 1.25 : 1.85));
       this.hasMovingDebris ||= progress < 1;

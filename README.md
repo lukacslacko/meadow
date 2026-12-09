@@ -20,6 +20,12 @@ Each woody axis grows from an attachment point and can die back independently. O
 
 Decay responds to local soil moisture, temperature, and decomposer activity. Leaves decay sooner than coarse wood in the model, and fine root segments decay sooner than thicker roots. The rates are approximate. An in situ comparison found slower decay for the finest woody-plant roots than for leaf litter across 35 temperate species. [Sun et al., 2018](https://pmc.ncbi.nlm.nih.gov/articles/PMC6187159/) The shrub uses a finite set of potential branch and leaf sites, with growth and survival driven by local conditions. Root geometry stores depth, while water and nutrient uptake use the shared 12 cm soil columns. Sown rose seeds start after a modeled cold treatment. Seeds released by hips accumulate their own exposure to cold before germinating. Botanical references [Kew's dog rose entry](https://powo.science.kew.org/taxon/urn:lsid:ipni.org:names:731955-1/general-information) and [NC State Extension's rose morphology](https://plants.ces.ncsu.edu/plants/rosa/).
 
+## Fallen wood
+
+Fallen trunks and branches rest on the terrain and on wood that landed earlier. Crossed logs can stack with one log resting above the other. As their support shrinks or disappears, pieces settle and tilt again. The simulation resolves resting contacts on landing, when a support disappears, and every 14 simulated days. The same poses are used during playback and after a time jump.
+
+The contact model uses tapered segments. Fall animation follows the simulated landing pose, and settled pieces keep their horizontal heading while pitch and height change.
+
 ## macOS app
 
 Unzip the macOS download and open **Meadow Simulator.app** on an Apple Silicon Mac running macOS 14 or later. The app runs locally. Its web view draws the 3D scene and the simulation runs as native Rust in the macOS process.

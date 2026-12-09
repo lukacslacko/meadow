@@ -1,4 +1,4 @@
-import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE } from './model-layout.js?v=8';
+import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE } from './model-layout.js?v=9';
 
 export class NativeSimulation {
   constructor(bridge) {

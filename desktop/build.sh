@@ -14,6 +14,7 @@ xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
 xcrun swiftc -O -module-cache-path "$PWD/target/swift-cache" desktop/MakeIcon.swift -o target/make-meadow-icon
 target/make-meadow-icon "$resources/Meadow.icns"
 cp desktop/Info.plist "$app/Contents/Info.plist"
+cp LICENSE "$resources/LICENSE"
 ditto dist "$resources/Assets"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

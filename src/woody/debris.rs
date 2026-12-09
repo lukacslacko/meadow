@@ -1,3 +1,4 @@
+use super::debris_contacts::{WoodContacts, WoodLine};
 use super::{unit, Axis, Kind, PatchSize, Point, Rng, Soil};
 
 #[derive(Clone, Copy)]
@@ -25,12 +26,22 @@ pub(super) struct Debris {
 pub(super) struct Litter {
     pieces: Vec<Debris>,
     next_id: u32,
+    contacts: WoodContacts,
+    wood_count: usize,
+    resettle_after: u8,
+    new_wood_from: Option<usize>,
+    removed_support: bool,
 }
 
 impl Litter {
     pub const EMPTY: Self = Self {
         pieces: Vec::new(),
         next_id: 0,
+        contacts: WoodContacts::EMPTY,
+        wood_count: 0,
+        resettle_after: 0,
+        new_wood_from: None,
+        removed_support: false,
     };
 
     pub fn leaf(
@@ -98,6 +109,8 @@ impl Litter {
     }
 
     pub fn branch(&mut self, owner: u32, species: Kind, axis: &Axis, patch: PatchSize) {
+        self.wood_count += 1;
+        self.new_wood_from.get_or_insert(self.pieces.len());
         let direction = axis.direction;
         let spread = direction.x.hypot(direction.z).max(0.001);
         let heading = if spread > 0.002 {
@@ -132,6 +145,7 @@ impl Litter {
     }
 
     pub fn advance(&mut self, soil: &mut [Soil], temperature: f32) {
+        self.resettle_after = self.resettle_after.saturating_sub(1);
         self.pieces.retain_mut(|piece| {
             piece.age = piece.age.saturating_add(1);
             let tile = &mut soil[piece.tile];
@@ -153,9 +167,43 @@ impl Litter {
             piece.remaining = next;
             if matches!(piece.material, Material::Wood) {
                 tile.obstruction = unit(tile.obstruction + 8.0 * piece.size * next);
+                if next == 0.0 {
+                    self.wood_count -= 1;
+                    self.removed_support = true;
+                }
             }
             next > 0.0
         });
+    }
+
+    pub fn settle(&mut self, patch: PatchSize) {
+        if self.wood_count == 0 {
+            self.resettle_after = 0;
+            return;
+        }
+
+        let new_wood = self.new_wood_from.take();
+        let start = if self.removed_support || self.resettle_after == 0 {
+            self.contacts.begin(patch);
+            self.removed_support = false;
+            self.resettle_after = 14;
+            0
+        } else if let Some(start) = new_wood {
+            start
+        } else {
+            return;
+        };
+
+        // Pieces keep deposition order. A new fall only needs the existing
+        // stack; a resettle rebuilds that stack from the ground up.
+        for piece in &mut self.pieces[start..] {
+            if matches!(piece.material, Material::Wood) {
+                piece.ground = self.contacts.place(WoodLine {
+                    ends: piece.ground,
+                    radius: piece.size * piece.remaining.sqrt(),
+                });
+            }
+        }
     }
 
     pub fn append(&self, out: &mut Vec<f32>) {
@@ -195,8 +243,20 @@ impl Litter {
 }
 
 fn on_ground(p: Point, patch: PatchSize) -> Point {
-    let bound = patch.half_width() - 0.025;
-    Point::new(p.x.clamp(-bound, bound), 0., p.z.clamp(-bound, bound))
+    let scale = patch.half_width() / 1.2;
+    let limit = 1.08 * scale;
+    let radius = 0.12 * scale - 0.025;
+    let dx = (p.x.abs() - limit).max(0.0);
+    let dz = (p.z.abs() - limit).max(0.0);
+    let distance = dx.hypot(dz);
+    if distance <= radius {
+        return Point::new(p.x, 0.0, p.z);
+    }
+    Point::new(
+        (p.x.abs().min(limit) + dx * radius / distance).copysign(p.x),
+        0.0,
+        (p.z.abs().min(limit) + dz * radius / distance).copysign(p.z),
+    )
 }
 
 pub(super) fn wood_mass(length: f32, radius: f32) -> f32 {
@@ -212,4 +272,51 @@ pub(super) fn decay_activity(tile: &Soil, temperature: f32) -> f32 {
     let moisture =
         unit((tile.water - 0.07) / 0.35) * (1.0 - 0.65 * unit((tile.water - 0.82) / 0.18));
     warmth * moisture * (0.23 + 0.68 * tile.fungi + 0.48 * tile.bacteria + 0.35 * tile.worms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::woody::new_axis;
+
+    #[test]
+    fn timber_rests_at_its_snapshot_height_and_drops_when_support_decays() {
+        let patch = PatchSize::Large;
+        let mut litter = Litter::EMPTY;
+        let mut soil = vec![Soil::BASE; patch.cells()];
+        let mut lower = new_axis(None, 0.0, 0, 0.0, 0.0, 3.0, false, true);
+        lower.start = Point::new(-1.4, 0.0, 0.0);
+        lower.tip = lower.at(1.0);
+        lower.thickness = 0.19;
+        let mut upper = new_axis(None, 0.0, 0, super::super::TAU / 4.0, 0.0, 3.0, false, true);
+        upper.start = Point::new(0.0, 0.0, -1.4);
+        upper.tip = upper.at(1.0);
+        upper.thickness = 0.12;
+        litter.branch(1, Kind::Plum, &lower, patch);
+        litter.settle(patch);
+        litter.branch(2, Kind::Plum, &upper, patch);
+        litter.settle(patch);
+
+        let before = litter.pieces[1].ground;
+        let middle = |ends: [Point; 2]| 0.5 * (ends[0].y + ends[1].y);
+        let mut packed = Vec::new();
+        litter.append(&mut packed);
+        let top = packed
+            .chunks_exact(crate::woody::STRIDE)
+            .find(|row| row[0] == 2.0)
+            .unwrap();
+        assert_eq!(top[15], before[0].y);
+        assert_eq!(top[18], before[1].y);
+        litter.pieces[0].remaining = 0.04;
+        let tile = litter.pieces[0].tile;
+        let initial_litter = soil[tile].litter;
+        litter.advance(&mut soil, 22.0);
+        litter.settle(patch);
+
+        assert_eq!(litter.wood_count, 1);
+        assert!(soil[tile].litter > initial_litter);
+        let after = litter.pieces[0].ground;
+        assert_eq!([before[0].x, before[1].z], [after[0].x, after[1].z]);
+        assert!(middle(before) > middle(after) + 0.17);
+    }
 }

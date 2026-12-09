@@ -2,6 +2,7 @@ use super::{sine, unit, Genome, PatchSize, Rng, Soil, TAU};
 
 mod architecture;
 mod debris;
+mod debris_contacts;
 mod moss;
 use debris::{decay_activity, wood_mass, wood_rate, Litter};
 use moss::BarkMoss;
@@ -435,6 +436,7 @@ impl WoodyPlants {
             }
             events.fallen += rose.advance_fruit(&mut self.seeds, patch, &climate, &mut self.litter);
         }
+        self.litter.settle(patch);
         self.plants.retain(|rose| {
             rose.dead_days == 0
                 || rose.twigs.iter().any(Axis::attached)
