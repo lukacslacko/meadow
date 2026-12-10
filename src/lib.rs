@@ -699,47 +699,44 @@ impl World {
     }
 
     fn update_ecosystem(&mut self, parallel: bool) {
-        for (previous, soil) in self.previous_water.iter_mut().zip(&mut self.soil) {
-            *previous = soil.water;
-            soil.shoots = 0;
-            soil.flowers = 0;
-            soil.canopy = 0.0;
-            soil.shade = 0.0;
-            soil.obstruction = 0.0;
+        let span = self.patch.grid() * REGION_ROWS;
+        #[cfg(not(target_arch = "wasm32"))]
+        if parallel {
+            self.regions
+                .par_iter_mut()
+                .zip(self.soil.par_chunks_mut(span))
+                .zip(self.previous_water.par_chunks_mut(span))
+                .enumerate()
+                .for_each(|(i, ((region, soil), water))| {
+                    region.prepare_ground(i * span, soil, water)
+                });
         }
-
-        let mut wind_pollen = [0.0; 4];
+        if !parallel {
+            for (i, ((region, soil), water)) in self
+                .regions
+                .iter_mut()
+                .zip(self.soil.chunks_mut(span))
+                .zip(self.previous_water.chunks_mut(span))
+                .enumerate()
+            {
+                region.prepare_ground(i * span, soil, water);
+            }
+        }
+        let mut wind_pollen = [0.0_f64; 4];
         let mut pollen_sources = 0;
         self.flowering.clear();
-        for (region, p) in self.regions.iter().enumerate() {
-            for (plant, p) in p.plants.iter().enumerate() {
-                if !p.alive() {
-                    continue;
-                }
-                let soil = &mut self.soil[p.cell as usize];
-                soil.shoots += (p.kind == 0) as u16;
-                soil.flowers += (p.kind != 0) as u16;
-                if p.stage == DORMANT {
-                    continue;
-                }
-                if p.stage == FLOWERING {
-                    if p.kind == 0 {
-                        for (sum, gene) in wind_pollen.iter_mut().zip(p.genes) {
-                            *sum += gene;
-                        }
-                        pollen_sources += 1;
-                    } else {
-                        self.flowering.push((region, plant));
-                    }
-                }
-                soil.canopy = dmax(soil.canopy, p.height);
-                soil.shade += p.height * if p.kind == 0 { 0.18 } else { 0.42 };
+        for (i, region) in self.regions.iter().enumerate() {
+            self.flowering
+                .extend(region.census.flowers.iter().map(|&p| (i, p)));
+            pollen_sources += region.census.donors;
+            for (sum, genes) in wind_pollen.iter_mut().zip(region.census.pollen) {
+                *sum += genes;
             }
         }
         self.visit_bird();
         self.pollinate();
 
-        let rose_events = self.woody.advance(
+        let rose_events = self.woody.step(
             self.patch,
             &mut self.soil,
             woody::Climate {
@@ -749,13 +746,13 @@ impl World {
                 wind: self.wind,
                 rain: self.rain,
             },
+            parallel,
         );
         self.germinated += rose_events.germinated;
         self.pollinations += rose_events.pollinated;
         self.fallen += rose_events.fallen;
         self.dead += rose_events.dead;
 
-        let span = self.patch.grid() * REGION_ROWS;
         let day = Day {
             patch: self.patch,
             water: &self.previous_water,
@@ -766,7 +763,7 @@ impl World {
             snowfall: self.snowfall,
             wind: self.wind,
             wind_donor: (pollen_sources > 0)
-                .then(|| wind_pollen.map(|sum| sum / pollen_sources as f32)),
+                .then(|| wind_pollen.map(|sum| (sum / pollen_sources as f64) as f32)),
         };
         #[cfg(target_arch = "wasm32")]
         let _ = parallel;
@@ -836,6 +833,8 @@ impl World {
                         let plant = &mut self.regions[region].plants[index];
                         plant.height = 0.018;
                         plant.biomass = 0.026;
+                        self.regions[region]
+                            .record_clone(region * self.patch.grid() * REGION_ROWS, index);
                         self.soil[cell].shoots += 1;
                         self.cloned += 1;
                     }
@@ -1207,9 +1206,19 @@ mod tests {
             .iter()
             .zip(&meadow.soil)
             .any(|(rose, meadow)| rose.shade > meadow.shade + 0.20));
-        assert!(roses.soil.iter().zip(&meadow.soil).any(|(rose, meadow)| {
-            rose.water < meadow.water - 0.01 && rose.nitrogen < meadow.nitrogen - 0.002
-        }));
+        // A fine-root zone draws from multiple soil cells within its reach.
+        let (water, nitrogen) =
+            roses
+                .soil
+                .iter()
+                .zip(&meadow.soil)
+                .fold((0., 0.), |(w, n), (a, b)| {
+                    (
+                        w + (b.water - a.water).max(0.),
+                        n + (b.nitrogen - a.nitrogen).max(0.),
+                    )
+                });
+        assert!(water > 0.02 && nitrogen > 0.002);
     }
 
     #[test]
@@ -1240,16 +1249,16 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn worker_count_does_not_change_the_simulation() {
-        let mut serial = World::new(PatchSize::Large);
-        let mut threaded = World::new(PatchSize::Large);
+        let mut serial = World::new(PatchSize::Woodland);
+        let mut threaded = World::new(PatchSize::Woodland);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
             .unwrap();
         serial.reset(87236419);
         threaded.reset(87236419);
-        serial.advance(120);
-        threaded.advance_in_pool(120, &pool);
+        serial.advance(400);
+        threaded.advance_in_pool(400, &pool);
         assert_eq!(serial.summary(), threaded.summary());
         let mut a = Vec::new();
         let mut b = Vec::new();

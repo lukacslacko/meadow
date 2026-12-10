@@ -1,6 +1,9 @@
 use super::debris_contacts::{ground_height, WoodContacts, WoodLine};
 use super::wood_decay::WoodDecay;
 use super::{unit, Axis, Climate, Kind, PatchSize, Point, Rng, Soil};
+use crate::ecosystem::REGION_ROWS;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
 
 #[derive(Clone, Copy)]
 struct Debris {
@@ -43,6 +46,7 @@ impl Timber {
 
 pub(super) struct Litter {
     loose: Vec<LooseDebris>,
+    ground_litter: Vec<Vec<LooseDebris>>,
     wood: Vec<Timber>,
     next_id: u32,
     contacts: WoodContacts,
@@ -54,6 +58,7 @@ pub(super) struct Litter {
 impl Litter {
     pub const EMPTY: Self = Self {
         loose: Vec::new(),
+        ground_litter: Vec::new(),
         wood: Vec::new(),
         next_id: 0,
         contacts: WoodContacts::EMPTY,
@@ -61,6 +66,25 @@ impl Litter {
         new_wood_from: None,
         removed_supports: Vec::new(),
     };
+
+    pub fn solids(&self) -> impl Iterator<Item = WoodLine> + '_ {
+        self.wood.iter().map(Timber::contact_line)
+    }
+
+    pub fn receive(&mut self, other: &mut Self) {
+        for mut item in other.loose.drain(..) {
+            item.piece.id = self.next_id();
+            self.loose.push(item);
+        }
+        if !other.wood.is_empty() {
+            self.new_wood_from.get_or_insert(self.wood.len());
+        }
+        for mut item in other.wood.drain(..) {
+            item.piece.id = self.next_id();
+            self.wood.push(item);
+        }
+        other.new_wood_from = None;
+    }
 
     pub fn leaf(
         &mut self,
@@ -212,23 +236,52 @@ impl Litter {
         id
     }
 
-    pub fn advance(&mut self, patch: PatchSize, soil: &mut [Soil], climate: &Climate) {
+    pub fn advance(
+        &mut self,
+        patch: PatchSize,
+        soil: &mut [Soil],
+        climate: &Climate,
+        parallel: bool,
+    ) {
         self.resettle_after = self.resettle_after.saturating_sub(1);
         let temperature = climate.temperature;
-        self.loose.retain_mut(|loose| {
-            let piece = &mut loose.piece;
-            piece.age = piece.age.saturating_add(1);
-            let tile = &mut soil[piece.tile];
-            let rate = if loose.fruit {
-                0.045
-            } else if piece.species == Kind::Yew {
-                0.010
-            } else {
-                0.019
-            };
-            piece.lose_mass(tile, decay_activity(tile, temperature) * rate)
-        });
-
+        let span = patch.grid() * REGION_ROWS;
+        self.ground_litter
+            .resize_with(soil.len().div_ceil(span), Vec::new);
+        for item in self.loose.drain(..) {
+            self.ground_litter[item.piece.tile / span].push(item);
+        }
+        let update = |(i, (pieces, soil)): (usize, (&mut Vec<LooseDebris>, &mut [Soil]))| {
+            let first = i * span;
+            pieces.retain_mut(|loose| {
+                let piece = &mut loose.piece;
+                piece.age = piece.age.saturating_add(1);
+                let tile = &mut soil[piece.tile - first];
+                let rate = if loose.fruit {
+                    0.045
+                } else if piece.species == Kind::Yew {
+                    0.010
+                } else {
+                    0.019
+                };
+                piece.lose_mass(tile, decay_activity(tile, temperature) * rate)
+            });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if parallel {
+            self.ground_litter
+                .par_iter_mut()
+                .zip(soil.par_chunks_mut(span))
+                .enumerate()
+                .for_each(update);
+        }
+        if !parallel {
+            self.ground_litter
+                .iter_mut()
+                .zip(soil.chunks_mut(span))
+                .enumerate()
+                .for_each(update);
+        }
         self.wood.retain_mut(|wood| {
             let p = &mut wood.piece;
             p.age = p.age.saturating_add(1);
@@ -346,7 +399,7 @@ impl Litter {
     }
 
     pub fn append(&self, out: &mut Vec<f32>) {
-        for loose in &self.loose {
+        for loose in self.ground_litter.iter().flatten().chain(&self.loose) {
             loose.piece.append(out, if loose.fruit { 9.0 } else { 6.0 });
             out.extend_from_slice(&[0.0; 7]);
         }
@@ -546,7 +599,7 @@ mod tests {
         litter.wood[0].piece.remaining = 0.04;
         let tile = litter.wood[0].piece.tile;
         let initial_litter = soil[tile].litter;
-        litter.advance(patch, &mut soil, &weather(8.0));
+        litter.advance(patch, &mut soil, &weather(8.0), false);
         litter.settle(patch);
 
         assert_eq!(litter.wood.len(), 1);

@@ -9,7 +9,20 @@ pub(super) fn crown(
 ) -> Vec<Axis> {
     let mut axes = Vec::new();
     let stature = 0.85 + height * 0.30;
-    if kind == Kind::Plum {
+    if kind == Kind::Plum && !grown {
+        let mut stem = axis(
+            None,
+            0.,
+            0,
+            rng.next() * TAU,
+            0.992,
+            0.59 * stature,
+            0.007,
+            false,
+        );
+        stem.arch = 0.028;
+        axes.push(stem);
+    } else if kind == Kind::Plum {
         axes.push(axis(
             None,
             0.0,
@@ -41,11 +54,19 @@ pub(super) fn crown(
             let turn = 0.5 + i as f32 * 2.39996 + rng.next() * 0.3;
             axes.push(axis(
                 Some(0),
-                0.89 + i as f32 * 0.04,
+                if i == 2 { 1.0 } else { 0.87 + i as f32 * 0.075 },
                 2,
                 turn,
-                0.55 + rng.next() * 0.31,
-                0.24 + rng.next() * 0.25,
+                if i == 2 {
+                    0.91
+                } else {
+                    0.55 + rng.next() * 0.31
+                },
+                if i == 2 {
+                    0.52
+                } else {
+                    0.24 + rng.next() * 0.25
+                },
                 0.015,
                 grown,
             ));

@@ -3,12 +3,23 @@ use super::{sine, unit, Genome, PatchSize, Rng, Soil, TAU};
 mod architecture;
 mod debris;
 mod debris_contacts;
+mod effects;
 mod moss;
+mod plum;
 mod recruitment;
+mod resources;
+mod space;
+#[cfg(test)]
+mod stand_tests;
 mod wood_decay;
 use debris::{decay_activity, wood_mass, wood_rate, Litter};
+use effects::{SoilChanges, TreeDay};
 use moss::BarkMoss;
-use recruitment::{Fate, Neighbor, Seedling};
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
+use recruitment::{DeadRadicle, Fate, Seedling};
+use resources::{Canopies, RootZone, Supply};
+use space::WoodSpace;
 
 pub const STRIDE: usize = 28;
 
@@ -82,6 +93,11 @@ struct Axis {
     target: f32,
     thickness: f32,
     girth: f32,
+    distal: f32,
+    tip_bud: bool,
+    maturation: f32,
+    supported_shoots: u32,
+    laterals: u8,
     tier: u8,
     age: u16,
     stress_days: f32,
@@ -97,6 +113,15 @@ impl Axis {
             Point::new(0.0, 1.0, 0.0),
             self.arch * self.length * t * (1.0 - t),
         )
+    }
+
+    fn surface_radius(&self, t: f32, base: f32) -> f32 {
+        let tip = if self.distal > 0. {
+            self.distal.min(base)
+        } else {
+            base * 0.52
+        };
+        base + (tip - base) * t
     }
 
     fn radius(&self) -> f32 {
@@ -159,6 +184,7 @@ struct Seed {
     age: u16,
     warmth: f32,
     chilling: f32,
+    exposure: f32,
 }
 
 struct WoodyPlant {
@@ -170,6 +196,8 @@ struct WoodyPlant {
     hydration: f32,
     reserves: f32,
     foliage: f32,
+    top: Point,
+    breadth2: f32,
     stress: f32,
     dead_days: u16,
     twigs: Vec<Axis>,
@@ -181,6 +209,11 @@ struct WoodyPlant {
     chill: f32,
     forcing: f32,
     renewals: u16,
+    leader: usize,
+    flush: f32,
+    crown_light: f32,
+    nutrition: f32,
+    vigor: f32,
     rng: Rng,
 }
 
@@ -215,8 +248,12 @@ pub struct WoodyPlants {
     plants: Vec<WoodyPlant>,
     seeds: Vec<Seed>,
     seedlings: Vec<Seedling>,
-    neighbors: Vec<Neighbor>,
-    recruit_census: Vec<f32>,
+    radicles: Vec<DeadRadicle>,
+    resources: RootZone,
+    canopies: Canopies,
+    solids: WoodSpace,
+    outputs: Vec<TreeDay>,
+    fates: Vec<Fate>,
     next_id: u32,
     rng: Rng,
     flowers: Vec<(usize, usize)>,
@@ -228,8 +265,12 @@ impl WoodyPlants {
         plants: Vec::new(),
         seeds: Vec::new(),
         seedlings: Vec::new(),
-        neighbors: Vec::new(),
-        recruit_census: Vec::new(),
+        radicles: Vec::new(),
+        resources: RootZone::EMPTY,
+        canopies: Canopies::EMPTY,
+        solids: WoodSpace::EMPTY,
+        outputs: Vec::new(),
+        fates: Vec::new(),
         next_id: 1,
         rng: Rng(1),
         flowers: Vec::new(),
@@ -240,7 +281,8 @@ impl WoodyPlants {
         self.plants.clear();
         self.seeds.clear();
         self.seedlings.clear();
-        self.neighbors.clear();
+        self.radicles.clear();
+        self.outputs.clear();
         self.flowers.clear();
         self.litter = Litter::EMPTY;
         self.next_id = 1;
@@ -314,7 +356,8 @@ impl WoodyPlants {
                     genes,
                     age: 0,
                     warmth: 0.0,
-                    chilling: 15.0,
+                    chilling: 75.0,
+                    exposure: 0.06,
                 });
             }
         }
@@ -358,79 +401,96 @@ impl WoodyPlants {
         ([p.x, p.y, p.z], pollinated)
     }
 
+    #[cfg(test)]
     pub fn advance(
         &mut self,
         patch: PatchSize,
         soil: &mut [Soil],
         climate: Climate,
     ) -> WoodyEvents {
-        let mut events = WoodyEvents::default();
-        self.litter.advance(patch, soil, &climate);
-        for rose in &mut self.plants {
-            if let Some(moss) = &mut rose.moss {
-                moss.advance(
-                    &rose.twigs[0],
-                    &soil[patch.cell(rose.crown.x, rose.crown.z)],
-                    &climate,
-                );
-            }
-            if rose.dead_days > 0 {
-                rose.dead_days = rose.dead_days.saturating_add(1);
-                for root in &mut rose.roots {
-                    root.decay_root(soil, patch, climate.temperature);
-                }
-                rose.advance_branches(soil, patch, &climate, &mut self.litter);
-                continue;
-            }
-            rose.age = rose.age.saturating_add(1);
-            rose.advance_roots(soil, patch, &climate);
-            events.pollinated += rose.advance_shoots(soil, patch, &climate, &mut self.litter);
-            let life = match rose.kind {
-                Kind::Rose => 23_000,
-                Kind::Plum => 30_000,
-                Kind::Yew => 250_000,
-            };
-            let dying = match rose.kind {
-                Kind::Rose => 350.0,
-                Kind::Plum => 510.0,
-                Kind::Yew => 800.0,
-            };
-            if rose.stress > dying
-                || rose.age > life
-                || (rose.twigs.iter().all(|axis| axis.dead)
-                    && (rose.kind != Kind::Rose || rose.roots.iter().all(|root| root.dead)))
-            {
-                rose.dead_days = 1;
-                events.dead += 1;
-                for axis in rose.twigs.iter_mut().chain(&mut rose.roots) {
-                    axis.dead = true;
-                }
-                for leaf in &mut rose.leaves {
-                    leaf.drop(
-                        &rose.twigs,
-                        rose.id,
-                        rose.kind,
-                        &mut self.litter,
-                        patch,
-                        climate.wind,
-                        &mut rose.rng,
-                    );
-                }
-                rose.leaves.clear();
-                rose.flowers.clear();
-                rose.hips.clear();
-                continue;
-            }
-            events.fallen += rose.advance_fruit(&mut self.seeds, patch, &climate, &mut self.litter);
-        }
-        self.litter.settle(patch);
-        self.plants.retain(|rose| {
-            rose.dead_days == 0
-                || rose.twigs.iter().any(Axis::attached)
-                || rose.roots.iter().any(|root| root.length > 0.0)
-        });
+        self.step(patch, soil, climate, false)
+    }
 
-        self.advance_recruits(patch, soil, &climate, &mut events);
+    pub fn step(
+        &mut self,
+        patch: PatchSize,
+        soil: &mut [Soil],
+        climate: Climate,
+        parallel: bool,
+    ) -> WoodyEvents {
+        let mut events = WoodyEvents::default();
+        self.litter.advance(patch, soil, &climate, parallel);
+        self.radicles
+            .retain_mut(|r| r.decay(soil, climate.temperature));
+        self.litter.settle(patch);
+        self.solids.rebuild(patch, &self.plants, &self.litter);
+        self.canopies.rebuild(patch, &self.plants);
+        self.resources.allocate(
+            patch,
+            &self.plants,
+            &self.seedlings,
+            soil,
+            &climate,
+            parallel,
+        );
+        self.outputs
+            .resize_with(self.plants.len(), TreeDay::default);
+        let site = Site {
+            soil,
+            patch,
+            climate: &climate,
+            canopies: &self.canopies,
+            solids: &self.solids,
+        };
+        let update = |(i, (tree, out)): (usize, (&mut WoodyPlant, &mut TreeDay))| {
+            tree.advance(&site, self.resources.tree(i), out);
+            tree.measure_crown();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if parallel {
+            self.plants
+                .par_iter_mut()
+                .zip(self.outputs.par_iter_mut())
+                .enumerate()
+                .for_each(update);
+        }
+        if !parallel {
+            self.plants
+                .iter_mut()
+                .zip(&mut self.outputs)
+                .enumerate()
+                .for_each(update);
+        }
+
+        let mut wood_fell = false;
+        for out in &mut self.outputs {
+            events.pollinated += out.events.pollinated;
+            events.dead += out.events.dead;
+            let count = (SEED_LIMIT - self.seeds.len()).min(out.seeds.len());
+            events.fallen += count as u32;
+            self.seeds.extend(out.seeds.drain(..count));
+            out.seeds.clear();
+            out.soil.apply(soil);
+            wood_fell |= out.litter.solids().next().is_some();
+            self.litter.receive(&mut out.litter);
+        }
+        if events.dead > 0 && !wood_fell {
+            self.solids.rebuild(patch, &self.plants, &self.litter);
+        }
+        while wood_fell {
+            self.litter.settle(patch);
+            self.solids.rebuild(patch, &self.plants, &self.litter);
+            wood_fell = false;
+            for plant in &mut self.plants {
+                wood_fell |= plant.struck_sapling(&self.solids, &mut self.litter, patch, &climate);
+            }
+        }
+        self.plants.retain(|tree| {
+            tree.dead_days == 0
+                || tree.twigs.iter().any(Axis::attached)
+                || tree.roots.iter().any(|r| r.length > 0.)
+        });
+        self.advance_recruits(patch, soil, &climate, &mut events, parallel);
         let mut i = 0;
         while i < self.seeds.len() {
             let seed = &mut self.seeds[i];
@@ -439,13 +499,21 @@ impl WoodyPlants {
             let moisture = unit((site.water - 0.20) / 0.28);
             let warmth = unit((climate.temperature - 7.5) / 13.0);
             seed.chilling += unit((9.0 - climate.temperature) / 7.0);
-            if seed.chilling > 13.0 {
+            if seed.chilling
+                > (if seed.kind == Kind::Plum { 40. } else { 26. }) + 12. * seed.genes[0]
+            {
                 seed.warmth = (seed.warmth + warmth * moisture - 0.25 * (1.0 - moisture)).max(0.0);
             }
             let readiness = 12.0 + 16.0 * (1.0 - seed.genes[1]);
             let exposed_seedbed = (1.0 - 0.70 * site.obstruction) / (1.0 + site.litter * 0.47);
             if seed.warmth > readiness
                 && self.rng.next() < 0.24 * warmth * moisture * exposed_seedbed
+                && !self.solids.blocked(
+                    0,
+                    seed.pos,
+                    seed.pos.offset(Point::new(0., 1., 0.), 0.028),
+                    0.0018,
+                )
             {
                 let seed = self.seeds.swap_remove(i);
                 self.seedlings.push(Seedling::new(
@@ -458,7 +526,9 @@ impl WoodyPlants {
                 self.next_id += 1;
                 events.germinated += 1;
             } else if seed.age > 1460
-                || (seed.age > 35 && self.rng.next() < 0.0014 + 0.004 * site.water * site.fungi)
+                || self.rng.next()
+                    < (0.019 + 0.014 * unit(site.shoots as f32 / 6.0)) * seed.exposure
+                        + 0.003 * site.water * site.fungi
             {
                 self.seeds.swap_remove(i);
             } else {
@@ -474,38 +544,55 @@ impl WoodyPlants {
         soil: &mut [Soil],
         climate: &Climate,
         events: &mut WoodyEvents,
+        parallel: bool,
     ) {
-        if self.seedlings.is_empty() {
-            return;
+        self.fates.resize(self.seedlings.len(), Fate::Growing);
+        let update = |(i, (s, fate)): (usize, (&mut Seedling, &mut Fate))| {
+            let tile = &soil[patch.cell(s.pos.x, s.pos.z)];
+            let light = self.canopies.light(s.tip(), s.id);
+            *fate = s.advance(
+                tile,
+                climate,
+                self.resources.seedling(i),
+                light,
+                &self.solids,
+            );
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if parallel && self.seedlings.len() >= 128 {
+            self.seedlings
+                .par_iter_mut()
+                .zip(self.fates.par_iter_mut())
+                .enumerate()
+                .for_each(update);
+        } else {
+            self.seedlings
+                .iter_mut()
+                .zip(&mut self.fates)
+                .enumerate()
+                .for_each(update);
         }
-        self.neighbors.clear();
-        self.neighbors.extend(
-            self.plants
-                .iter()
-                .filter(|tree| tree.dead_days == 0)
-                .map(recruitment::neighbor),
-        );
-        self.recruit_census.resize(soil.len(), 0.0);
-        self.recruit_census.fill(0.0);
-        for seedling in &self.seedlings {
-            let cell = patch.cell(seedling.pos.x, seedling.pos.z);
-            self.recruit_census[cell] += 0.85 + seedling.height * 4.6;
-        }
-
-        self.seedlings.retain_mut(|seedling| {
-            let cell = patch.cell(seedling.pos.x, seedling.pos.z);
-            let density = recruitment::density(&self.recruit_census, patch, seedling.pos);
-            match seedling.advance(&mut soil[cell], climate, density, &self.neighbors) {
-                Fate::Growing => true,
-                Fate::Established => {
-                    let seed = (self.rng.next() * u32::MAX as f32) as u32;
-                    self.plants.push(WoodyPlant::from_seedling(seedling, seed));
-                    false
-                }
-                Fate::Dead => {
-                    events.dead += 1;
-                    false
-                }
+        #[cfg(target_arch = "wasm32")]
+        self.seedlings
+            .iter_mut()
+            .zip(&mut self.fates)
+            .enumerate()
+            .for_each(update);
+        #[cfg(target_arch = "wasm32")]
+        let _ = parallel;
+        let mut fates = self.fates.iter();
+        self.seedlings.retain(|s| match fates.next().unwrap() {
+            Fate::Growing => true,
+            Fate::Established => {
+                let seed = (self.rng.next() * u32::MAX as f32) as u32;
+                self.plants.push(WoodyPlant::from_seedling(s, seed));
+                false
+            }
+            Fate::Dead => {
+                soil[patch.cell(s.pos.x, s.pos.z)].litter += s.height * 0.04;
+                self.radicles.extend(DeadRadicle::from_seedling(s, patch));
+                events.dead += 1;
+                false
             }
         });
     }
@@ -513,6 +600,7 @@ impl WoodyPlants {
     pub fn totals(&self) -> WoodyCounts {
         let mut counts = WoodyCounts {
             seeds: self.seeds.len(),
+            roots: self.radicles.len(),
             ..WoodyCounts::default()
         };
         for seedling in &self.seedlings {
@@ -558,6 +646,9 @@ impl WoodyPlants {
                 ],
                 rose.kind,
             );
+            let crown_row = out.len() - STRIDE;
+            out[crown_row + 14] = rose.nutrition;
+            out[crown_row + 15] = rose.crown_light;
             if let Some(moss) = &rose.moss {
                 moss.append(out, rose.id, &rose.twigs[0]);
             }
@@ -579,6 +670,11 @@ impl WoodyPlants {
                         ],
                         rose.kind,
                     );
+                    if kind == 1. && rose.kind == Kind::Plum {
+                        let start = out.len() - STRIDE;
+                        out[start + 14] = axis.distal;
+                        out[start + 15] = f32::from(axis.tip_bud && !axis.dead);
+                    }
                 }
             }
             for (slot, leaf) in rose
@@ -657,6 +753,9 @@ impl WoodyPlants {
                 );
             }
         }
+        for root in &self.radicles {
+            root.append(out);
+        }
         self.litter.append(out);
     }
 }
@@ -675,6 +774,14 @@ fn row(
     out.extend_from_slice(&[0.0; 6]);
     out.push(species as u8 as f32 + 3.0);
     out.extend_from_slice(&[0.0; 7]);
+}
+
+struct Site<'a> {
+    soil: &'a [Soil],
+    patch: PatchSize,
+    climate: &'a Climate,
+    canopies: &'a Canopies,
+    solids: &'a WoodSpace,
 }
 
 impl WoodyPlant {
@@ -797,7 +904,7 @@ impl WoodyPlant {
         } else {
             Vec::new()
         };
-        Self {
+        let mut plant = Self {
             id,
             kind,
             crown,
@@ -812,6 +919,8 @@ impl WoodyPlant {
             hydration: 0.66,
             reserves: if grown { 0.84 } else { 0.43 },
             foliage: leaves.iter().map(|leaf| leaf.size * leaf.greenness).sum(),
+            top: crown,
+            breadth2: 0.,
             stress: 0.0,
             dead_days: 0,
             twigs,
@@ -823,8 +932,25 @@ impl WoodyPlant {
             chill: 0.0,
             forcing: 0.0,
             renewals: 0,
+            leader: 0,
+            flush: 0.,
+            crown_light: 1.,
+            nutrition: 0.7,
+            vigor: 0.7,
             rng,
+        };
+        if kind == Kind::Plum {
+            plant.plum_shape();
+            if grown {
+                plant.leader = plant
+                    .twigs
+                    .iter()
+                    .position(|a| a.parent == Some(0) && a.attach > 0.98)
+                    .unwrap_or(0);
+            }
         }
+        plant.measure_crown();
+        plant
     }
 
     fn from_seedling(recruit: &Seedling, seed: u32) -> Self {
@@ -841,89 +967,193 @@ impl WoodyPlant {
         tree.reserves = recruit.reserves;
         let leader = &mut tree.twigs[0];
         leader.length = recruit.height.min(leader.target);
-        leader.girth = if recruit.kind == Kind::Plum {
-            0.56
-        } else {
-            0.9
-        };
-        for root in tree.roots.iter_mut().filter(|root| root.parent.is_none()) {
-            root.length = root.target.min(recruit.height * 0.48 + 0.065);
+        if recruit.kind == Kind::Plum {
+            leader.yaw = recruit.yaw;
+            leader.direction = Point::new(0.13 * recruit.yaw.cos(), 1., 0.13 * recruit.yaw.sin());
+            leader.thickness = (0.0014 + recruit.height * 0.013)
+                / (0.30 + 0.70 * unit(leader.length / leader.target));
+            leader.age = recruit.age;
+            leader.maturation = recruit.height * 85.;
+            leader.arch = 0.;
+        }
+        let tips = recruit.root_tips();
+        for (i, root) in tree
+            .roots
+            .iter_mut()
+            .filter(|root| root.parent.is_none())
+            .enumerate()
+        {
+            if i < tips.len() {
+                root.length = 0.032 + recruit.height * 0.61;
+                let yaw = recruit.yaw + i as f32 * TAU / 3.;
+                root.direction = Point::new(yaw.cos(), -0.52, yaw.sin());
+                root.yaw = yaw;
+            } else {
+                root.length = 0.;
+            }
+        }
+        for root in &mut tree.roots {
+            root.girth = 0.23;
         }
         architecture::position(&mut tree.twigs, tree.crown);
         architecture::position(&mut tree.roots, tree.crown);
         for leaf in tree.leaves.iter_mut().filter(|leaf| leaf.node.axis == 0) {
-            leaf.size = 0.46;
+            leaf.size = recruit.leaf_size * (0.35 + recruit.height * 0.9);
         }
+        tree.foliage = tree.leaves.iter().map(|l| l.size * l.greenness).sum();
+        tree.nutrition = recruit.nitrogen;
+        if tree.kind == Kind::Plum {
+            tree.plum_shape();
+        }
+        tree.measure_crown();
         tree
     }
 
-    fn advance_roots(&mut self, soil: &mut [Soil], patch: PatchSize, climate: &Climate) {
+    fn advance(&mut self, site: &Site, uptake: Supply, out: &mut TreeDay) {
+        let patch = site.patch;
+        let climate = site.climate;
+        out.events = WoodyEvents::default();
+        out.soil.prepare(site.soil.len());
+        if let Some(moss) = &mut self.moss {
+            moss.advance(
+                &self.twigs[0],
+                &site.soil[patch.cell(self.crown.x, self.crown.z)],
+                climate,
+            );
+        }
+        if self.dead_days > 0 {
+            self.dead_days = self.dead_days.saturating_add(1);
+            for root in &mut self.roots {
+                root.decay_root(site, &mut out.soil);
+            }
+            self.advance_branches(site, &mut out.soil, &mut out.litter);
+            return;
+        }
+        self.age = self.age.saturating_add(1);
+        self.advance_roots(site, uptake, &mut out.soil);
+        out.events.pollinated = self.advance_shoots(site, &mut out.soil, &mut out.litter);
+        let senescence = match self.kind {
+            Kind::Rose => 23_000.,
+            Kind::Plum => 21_000. + 9200. * self.genes[0],
+            Kind::Yew => 250_000.,
+        };
+        let old = unit((self.age as f32 - senescence) / (senescence * 0.38));
+        let dying = match self.kind {
+            Kind::Rose => 105.,
+            Kind::Plum => 115.,
+            Kind::Yew => 245.,
+        };
+        if self.stress > dying
+            || (old > 0. && self.rng.next() < old * (0.00045 + 0.0016 * (1. - self.vigor)))
+            || (self.twigs.iter().all(|a| a.dead)
+                && (self.kind != Kind::Rose || self.roots.iter().all(|a| a.dead)))
+        {
+            self.dead_days = 1;
+            out.events.dead = 1;
+            for axis in self.twigs.iter_mut().chain(&mut self.roots) {
+                axis.dead = true;
+            }
+            for leaf in &mut self.leaves {
+                leaf.drop(
+                    &self.twigs,
+                    self.id,
+                    self.kind,
+                    &mut out.litter,
+                    patch,
+                    climate.wind,
+                    &mut self.rng,
+                );
+            }
+            self.leaves.clear();
+            self.flowers.clear();
+            self.hips.clear();
+        } else {
+            self.advance_fruit(&mut out.seeds, patch, climate, &mut out.litter);
+        }
+    }
+
+    fn measure_crown(&mut self) {
+        self.top = self.crown;
+        self.breadth2 = 0.;
+        for axis in self.twigs.iter().filter(|a| !a.dead) {
+            if axis.tip.y > self.top.y {
+                self.top = axis.tip;
+            }
+            self.breadth2 = self
+                .breadth2
+                .max((axis.tip.x - self.crown.x).powi(2) + (axis.tip.z - self.crown.z).powi(2));
+        }
+    }
+
+    fn advance_roots(&mut self, site: &Site, uptake: Supply, effects: &mut SoilChanges) {
+        let Site {
+            soil,
+            patch,
+            climate,
+            ..
+        } = *site;
         let warmth = unit((climate.temperature + 0.5) / 16.0);
-        let mut water = 0.0;
-        let mut nutrients = 0.0;
-        let mut extent = 0.0;
+        let top = self.top;
+        self.crown_light = site.canopies.light(top, self.id);
+        self.hydration += (uptake.water - self.hydration) * 0.15;
+        self.nutrition += (uptake.nitrogen - self.nutrition) * 0.055;
+        let supply = self.hydration.min(self.nutrition);
+        let activity = warmth * unit((climate.daylight - 8.0) / 3.5);
+        let light = exposure(soil, patch, top, climate.sunlight) * self.crown_light;
+        let income = supply
+            * if self.kind == Kind::Yew {
+                light.sqrt()
+            } else {
+                light
+            };
+        self.vigor += (income - self.vigor) * 0.065 * activity;
+        let maintenance = if self.kind == Kind::Yew { 0.18 } else { 0.32 };
+        self.reserves = unit(self.reserves + activity * (income - maintenance) * 0.018 - 0.00022);
+        let shortage =
+            unit((maintenance - income) / maintenance).max(unit((0.19 - self.reserves) / 0.19));
+        self.stress = (self.stress + activity * (1.65 * shortage - 0.32)).max(0.);
+        let root_scale = unit(match self.kind {
+            Kind::Plum => 0.16 + 0.25 * top.y,
+            Kind::Rose => 0.18 + 0.78 * top.y,
+            Kind::Yew => 0.16 + 0.58 * top.y,
+        });
         for i in 0..self.roots.len() {
-            let (start, parent_live, established) = anchor(&self.roots, i, self.crown);
+            let (start, parent_live, _) = anchor(&self.roots, i, self.crown);
+            let established = self.roots[i].parent.is_none_or(|p| {
+                self.roots[p].length
+                    > self.roots[p].target * root_scale * (0.44 + 0.22 * self.roots[i].attach)
+            });
             let root = &mut self.roots[i];
             if root.dead || !parent_live {
                 root.dead = true;
-                root.decay_root(soil, patch, climate.temperature);
-                continue;
-            }
-            let sample = root.at(0.76);
-            if !patch.contains(sample.x, sample.z) {
-                root.suffer(1.0, 160.0);
-                continue;
-            }
-            let tile = &mut soil[patch.cell(sample.x, sample.z)];
-            let supply = unit((tile.water - 0.075) / 0.45);
-            if established {
-                root.grow(
-                    start,
-                    warmth * (0.18 + 0.82 * supply) * self.reserves,
-                    0.028,
-                );
-            }
-            if root.length > 0.008 {
-                let demand = root.length * (0.008 + 0.031 * warmth) * (0.43 + self.reserves * 0.57);
-                let extraction = (tile.water * 0.095).min(demand * supply);
-                let mineral = (tile.nitrogen * 0.08).min(extraction * 0.23);
-                tile.water -= extraction;
-                tile.nitrogen -= mineral;
-                water += supply * root.length;
-                nutrients += tile.nitrogen * root.length;
-                extent += root.length;
-                root.suffer(1.0 - supply, 135.0 + 65.0 * self.genes[0]);
+                root.decay_root(site, effects);
+            } else if established {
+                let sample = root.at(0.76);
+                if patch.contains(sample.x, sample.z) {
+                    let tile = &soil[patch.cell(sample.x, sample.z)];
+                    let moisture = unit((tile.water - 0.075) / 0.45);
+                    let gain = warmth * (0.18 + 0.82 * moisture) * self.reserves;
+                    root.age = root.age.saturating_add(1);
+                    root.start = start;
+                    root.length += (root.target * root_scale - root.length).max(0.) * gain * 0.018;
+                    root.tip = root.at(1.);
+                    root.girth += (root_scale - root.girth).max(0.) * gain * 0.003;
+                    root.suffer(1.0 - moisture, 135.0 + 65.0 * self.genes[0]);
+                } else {
+                    root.suffer(1., 160.);
+                }
             }
         }
-        let moisture = if extent > 0.001 { water / extent } else { 0.22 };
-        self.hydration += (moisture - self.hydration) * 0.19;
-        let mineral_quality = if extent > 0.001 {
-            nutrients / extent
-        } else {
-            0.4
-        };
-        self.foliage = self
-            .leaves
-            .iter()
-            .map(|leaf| leaf.size * leaf.greenness)
-            .sum();
-        let carbon =
-            self.hydration * climate.sunlight * warmth * (0.3 + 0.7 * unit(self.foliage / 88.0));
-        self.reserves = (self.reserves
-            + (0.20 + 0.86 * carbon * (0.6 + mineral_quality) - self.reserves) * 0.075)
-            .clamp(0.13, 1.0);
-        let wilt = unit((0.40 - self.hydration - 0.19 * self.genes[0]) / 0.28);
-        self.stress = (self.stress + wilt * (0.4 + warmth) - (1.0 - wilt) * 0.47).max(0.0);
+        self.foliage = self.leaves.iter().map(|l| l.size * l.greenness).sum();
     }
 
-    fn advance_branches(
-        &mut self,
-        soil: &mut [Soil],
-        patch: PatchSize,
-        climate: &Climate,
-        litter: &mut Litter,
-    ) {
+    fn advance_branches(&mut self, site: &Site, effects: &mut SoilChanges, litter: &mut Litter) {
+        let Site {
+            soil,
+            patch,
+            climate,
+            ..
+        } = *site;
         let warmth = unit((climate.temperature - 5.0) / 16.0);
         let vigor = warmth * self.hydration * self.reserves;
         if self.kind == Kind::Rose
@@ -939,16 +1169,21 @@ impl WoodyPlant {
                 self.renew_cane(index);
             }
         }
+        let stature = self.twigs[self.leader].tip.y;
         for i in 0..self.twigs.len() {
             let (start, parent_live, established) = anchor(&self.twigs, i, self.crown);
             let parent_broke = self.twigs[i]
                 .parent
                 .is_some_and(|parent| self.twigs[parent].broken);
+            let shed = self.kind == Kind::Plum
+                && !self.twigs[i].dead
+                && self.rng.next() < plum::sector_loss(&self.twigs[i], self, site);
             let axis = &mut self.twigs[i];
             if axis.broken {
                 continue;
             }
-            axis.dead |= !parent_live;
+            axis.dead |= !parent_live || shed;
+            let mut crushed = false;
             if established && !axis.dead {
                 let light = exposure(soil, patch, axis.tip, climate.sunlight);
                 let gain = vigor * (0.52 + 0.48 * light);
@@ -957,9 +1192,17 @@ impl WoodyPlant {
                     Kind::Plum => 0.008 + 0.006 * self.genes[1],
                     Kind::Yew => 0.013 + 0.008 * self.genes[1],
                 };
-                axis.grow(start, gain, rate);
                 if self.kind == Kind::Plum {
-                    axis.girth = (axis.girth + gain * 0.00036).min(1.20);
+                    crushed = plum::grow_axis(
+                        axis,
+                        start,
+                        gain * self.crown_light,
+                        site,
+                        self.id,
+                        stature,
+                    );
+                } else {
+                    axis.grow(start, gain, rate);
                 }
                 if self.kind == Kind::Rose && axis.tier == 0 {
                     let years = 4.5 + 3.0 * (0.5 + 0.5 * sine(axis.yaw * 2.3)) + self.genes[0];
@@ -970,7 +1213,7 @@ impl WoodyPlant {
                     125.0 + 65.0 * self.genes[0],
                 );
             }
-            if parent_broke || axis.fails(climate.wind) {
+            if parent_broke || crushed || axis.fails(climate.wind) {
                 if axis.length > 0.012 {
                     litter.branch(self.id, self.kind, axis, patch);
                 }
@@ -982,23 +1225,76 @@ impl WoodyPlant {
                 for t in [0.13, 0.41, 0.69] {
                     let part = axis.at(t);
                     if part.y < 0.22 {
-                        let tile = &mut soil[patch.cell(part.x, part.z)];
-                        tile.obstruction =
-                            unit(tile.obstruction + axis.radius() * 5.5 * (1.0 - part.y / 0.22));
+                        effects.obstruct(
+                            patch.cell(part.x, part.z),
+                            axis.radius() * 5.5 * (1.0 - part.y / 0.22),
+                        );
                     }
                 }
             }
         }
+        if self.kind == Kind::Plum {
+            self.flush_plum(site, vigor);
+        }
+    }
+
+    fn struck_sapling(
+        &mut self,
+        solids: &WoodSpace,
+        litter: &mut Litter,
+        patch: PatchSize,
+        climate: &Climate,
+    ) -> bool {
+        if self.kind != Kind::Plum || self.dead_days > 0 || self.twigs[0].radius() > 0.036 {
+            return false;
+        }
+        let mut struck = false;
+        for i in 0..self.twigs.len() {
+            let axis = self.twigs[i];
+            if !axis.attached() {
+                continue;
+            }
+            if axis.parent.is_some_and(|p| self.twigs[p].broken) || solids.hits_stem(self.id, &axis)
+            {
+                litter.branch(self.id, self.kind, &axis, patch);
+                self.twigs[i].broken = true;
+                self.twigs[i].dead = true;
+                struck = true;
+            }
+        }
+        if struck {
+            for leaf in &mut self.leaves {
+                if self.twigs[leaf.node.axis].broken {
+                    leaf.drop(
+                        &self.twigs,
+                        self.id,
+                        self.kind,
+                        litter,
+                        patch,
+                        climate.wind,
+                        &mut self.rng,
+                    );
+                }
+            }
+            self.flowers.retain(|f| !self.twigs[f.node.axis].broken);
+            self.measure_crown();
+        }
+        struck
     }
 
     fn advance_shoots(
         &mut self,
-        soil: &mut [Soil],
-        patch: PatchSize,
-        climate: &Climate,
+        site: &Site,
+        effects: &mut SoilChanges,
         litter: &mut Litter,
     ) -> u32 {
-        self.advance_branches(soil, patch, climate, litter);
+        self.advance_branches(site, effects, litter);
+        let Site {
+            soil,
+            patch,
+            climate,
+            ..
+        } = *site;
         let warmth = unit((climate.temperature - 5.0) / 16.0);
         let water = self.hydration;
         let vigor = warmth * water * self.reserves;
@@ -1014,7 +1310,10 @@ impl WoodyPlant {
                 continue;
             }
             let position = leaf.node.at(&self.twigs);
-            let above_old_trunk = self.kind != Kind::Plum || axis.tier > 0 || axis.length < 1.52;
+            let above_old_trunk = self.kind != Kind::Plum
+                || axis.tip_bud
+                || axis.age < 760
+                || axis.tier > 1 && axis.age < 3100;
             let wants_leaf = above_old_trunk
                 && !axis.dead
                 && axis.length > 0.038
@@ -1022,7 +1321,7 @@ impl WoodyPlant {
                 && climate.temperature > 5.0 + leaf.threshold * 4.0
                 && climate.daylight > 9.1;
             if wants_leaf && chill < 0.38 {
-                let light = exposure(soil, patch, position, climate.sunlight);
+                let light = exposure(soil, patch, position, climate.sunlight) * self.crown_light;
                 let light = if self.kind == Kind::Yew {
                     light.sqrt()
                 } else {
@@ -1068,18 +1367,18 @@ impl WoodyPlant {
                     position.y,
                     position.z - position.y * (3.35 - 0.7 * solar) / (3.8 + 2.3 * solar),
                 );
-                shade(soil, patch, position, strength * 0.75);
-                shade(soil, patch, shadow, strength * 0.55);
+                effects.shade(patch, position, strength * 0.75);
+                effects.shade(patch, shadow, strength * 0.55);
             }
         }
         if self.kind == Kind::Plum {
-            return self.plum_blossom(soil, patch, climate, vigor);
+            return self.plum_blossom(effects, patch, climate, vigor);
         }
         for flower in &mut self.flowers {
             let axis = &self.twigs[flower.node.axis];
             if axis.dead || (chill > 0.48 && flower.growth > 0.0) {
                 let p = flower.node.at(&self.twigs);
-                soil[patch.cell(p.x, p.z)].litter += flower.growth * 0.002;
+                effects.litter(patch.cell(p.x, p.z), flower.growth * 0.002);
                 flower.growth = 0.0;
                 flower.pollen = None;
                 flower.age = 0;
@@ -1088,6 +1387,7 @@ impl WoodyPlant {
             }
             flower.delay -= vigor;
             if self.age > 175
+                && self.reserves > 0.28
                 && axis.length > 0.08
                 && flower.delay <= 0.0
                 && climate.daylight > 11.7
@@ -1114,7 +1414,7 @@ impl WoodyPlant {
                     });
                 }
                 let p = flower.node.at(&self.twigs);
-                soil[patch.cell(p.x, p.z)].litter += 0.015;
+                effects.litter(patch.cell(p.x, p.z), 0.015);
                 flower.growth = 0.0;
                 flower.age = 0;
                 flower.delay = 41.0 + 22.0 * self.rng.next();
@@ -1158,7 +1458,7 @@ impl WoodyPlant {
 
     fn plum_blossom(
         &mut self,
-        soil: &mut [Soil],
+        effects: &mut SoilChanges,
         patch: PatchSize,
         climate: &Climate,
         vigor: f32,
@@ -1180,9 +1480,14 @@ impl WoodyPlant {
         for flower in &mut self.flowers {
             let axis = self.twigs[flower.node.axis];
             if flower.growth == 0.0 {
-                if self.age > 900
+                if self.age > 1050
+                    && self.twigs[0].radius() > 0.022
+                    && self.reserves > 0.30
+                    && self.vigor > 0.25
                     && !axis.dead
-                    && axis.length > 0.18
+                    && axis.age >= 340
+                    && axis.age < 3300
+                    && axis.length > 0.062
                     && self.hydration > 0.21
                     && self.forcing > flower.delay
                     && self.forcing < flower.delay + 19.0
@@ -1223,7 +1528,7 @@ impl WoodyPlant {
                     }
                 }
                 let pos = flower.node.at(&self.twigs);
-                soil[patch.cell(pos.x, pos.z)].litter += 0.004;
+                effects.litter(patch.cell(pos.x, pos.z), 0.004);
                 flower.growth = 0.0;
                 flower.delay = f32::INFINITY;
                 flower.pollen = None;
@@ -1239,9 +1544,8 @@ impl WoodyPlant {
         patch: PatchSize,
         climate: &Climate,
         litter: &mut Litter,
-    ) -> u32 {
+    ) {
         let heat = unit((climate.temperature - 5.0) / 17.0);
-        let mut produced = 0;
         let plum = self.kind == Kind::Plum;
         self.hips.retain_mut(|hip| {
             hip.age = hip.age.saturating_add(1);
@@ -1279,8 +1583,8 @@ impl WoodyPlant {
                             age: 0,
                             warmth: 0.0,
                             chilling: 0.0,
+                            exposure: 0.28 + 0.72 * self.rng.next().sqrt(),
                         });
-                        produced += 1;
                     }
                 }
                 false
@@ -1288,7 +1592,6 @@ impl WoodyPlant {
                 true
             }
         });
-        produced
     }
 }
 
@@ -1418,6 +1721,11 @@ fn new_axis(
             [0.024, 0.011, 0.004][tier.min(2) as usize]
         },
         girth: 1.0,
+        distal: 0.,
+        tip_bud: true,
+        supported_shoots: 1,
+        maturation: if grown { 140. } else { 0. },
+        laterals: 0,
         tier,
         age: if grown {
             360 + 180 * (2 - tier.min(2) as u16)
@@ -1475,21 +1783,30 @@ impl Axis {
             }
         }
         let wind_load = unit((wind - 0.75) / 0.17) * self.length * (0.48 + self.slope.abs() * 0.52);
-        let resistance = (0.17 + radius * 23.0) * if self.dead { 0.56 } else { 1.0 };
+        let flexibility = if self.distal > 0. && !self.dead && radius < 0.018 {
+            1.55 + unit(1.0 - f32::from(self.age) / 1100.) * 1.15
+        } else {
+            1.0
+        };
+        let resistance = (0.17 + radius * 23.0) * flexibility * if self.dead { 0.56 } else { 1.0 };
         self.length > 0.04 && wind_load > resistance
     }
 
-    fn decay_root(&mut self, soil: &mut [Soil], patch: PatchSize, temperature: f32) {
+    fn decay_root(&mut self, site: &Site, effects: &mut SoilChanges) {
         if self.length == 0.0 {
             return;
         }
         let sample = self.at(0.65);
-        let tile = &mut soil[patch.cell(sample.x, sample.z)];
+        let cell = site.patch.cell(sample.x, sample.z);
+        let tile = &site.soil[cell];
         let radius = self.radius();
-        let rate = decay_activity(tile, temperature) * wood_rate(radius);
+        let rate = decay_activity(tile, site.climate.temperature) * wood_rate(radius);
         let next = self.wood_left * (1.0 - rate);
         let next = if next < 0.043 { 0.0 } else { next };
-        tile.litter += wood_mass(self.length, radius) * (self.wood_left - next);
+        effects.litter(
+            cell,
+            wood_mass(self.length, radius) * (self.wood_left - next),
+        );
         self.wood_left = next;
         if next == 0.0 {
             self.length = 0.0;
@@ -1501,15 +1818,6 @@ fn exposure(soil: &[Soil], patch: PatchSize, pos: Point, sunlight: f32) -> f32 {
     let ground = &soil[patch.cell(pos.x, pos.z)];
     let overlap = unit((ground.canopy - pos.y + 0.09) * 2.4);
     unit(sunlight * 1.45 * (1.0 - overlap * ground.shade.min(0.89) * 0.62))
-}
-
-fn shade(soil: &mut [Soil], patch: PatchSize, p: Point, strength: f32) {
-    if !patch.contains(p.x, p.z) {
-        return;
-    }
-    let tile = &mut soil[patch.cell(p.x, p.z)];
-    tile.shade += strength;
-    tile.canopy = tile.canopy.max(p.y);
 }
 
 #[cfg(test)]
@@ -1543,12 +1851,13 @@ mod tests {
         for x in [-3.0, 0.0, 3.0] {
             grove.establish(Kind::Plum, Point::new(x, 0.0, 0.0), [0.5; 4], true);
         }
-        assert_eq!(grove.sow(Kind::Plum, 0.12, -0.05, 9, [0.5; 4], patch), 9);
+        assert_eq!(grove.sow(Kind::Plum, 0.45, -0.05, 9, [0.5; 4], patch), 9);
+        let mut germinated = 0;
         for _ in 0..75 {
             for tile in &mut soil {
                 tile.water = 0.59;
             }
-            grove.advance(patch, &mut soil, warm_weather());
+            germinated += grove.advance(patch, &mut soil, warm_weather()).germinated;
         }
         assert_eq!(
             grove
@@ -1558,46 +1867,48 @@ mod tests {
                 .count(),
             3
         );
-        assert!(grove.seedlings.len() > 2);
+        assert!(germinated > 2);
         assert!(grove
             .seedlings
             .iter()
-            .all(|seedling| seedling.pos.x.abs() < 0.4));
+            .all(|seedling| seedling.pos.x.abs() < 0.65));
     }
 
     #[test]
     fn a_plum_seedling_establishes_in_a_gap_but_can_die_under_competition() {
         let mut gap = Seedling::new(1, Kind::Plum, Point::default(), [0.55; 4], 0.0);
         let mut shade = Seedling::new(2, Kind::Plum, Point::default(), [0.55; 4], 0.0);
-        let close_tree = Neighbor {
-            pos: Point::default(),
-            root_radius: 2.8,
-            shade_radius: 2.6,
-            size: 2.3,
-            canopy: 2.4,
+        let open = Supply {
+            water: 0.94,
+            nitrogen: 0.91,
         };
+        let crowded = Supply {
+            water: 0.23,
+            nitrogen: 0.19,
+        };
+        let solids = WoodSpace::EMPTY;
         let mut established = false;
         let mut died = false;
         for _ in 0..720 {
             if !established {
-                let mut site = Soil {
+                let site = Soil {
                     water: 0.58,
                     ..Soil::BASE
                 };
                 established = matches!(
-                    gap.advance(&mut site, &warm_weather(), 1.0, &[]),
+                    gap.advance(&site, &warm_weather(), open, 1., &solids),
                     Fate::Established
                 );
             }
             if !died {
-                let mut site = Soil {
+                let site = Soil {
                     water: 0.58,
                     shade: 0.86,
                     canopy: 4.0,
                     ..Soil::BASE
                 };
                 died = matches!(
-                    shade.advance(&mut site, &warm_weather(), 4.0, &[close_tree]),
+                    shade.advance(&site, &warm_weather(), crowded, 0.18, &solids),
                     Fate::Dead
                 );
             }
@@ -1666,6 +1977,10 @@ mod tests {
         let mut tally = WoodyEvents::default();
         let mut fruit = 0;
         for day in 0..210 {
+            for tile in &mut soil {
+                tile.water = 0.56;
+                tile.nitrogen = 0.60;
+            }
             let climate = if day < 60 {
                 Climate {
                     temperature: 13.0,

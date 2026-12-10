@@ -1,8 +1,8 @@
 import * as T from './vendor/three.module.min.js';
-import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=15';
-import { SnowCover, Snowfall } from './snow.js?v=15';
+import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=16';
+import { SnowCover, Snowfall } from './snow.js?v=16';
 import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=12';
-import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=12';
+import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, taperedWood, mossTuft } from './woody-model.js?v=16';
 import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=12';
 
 const SIZE = 2.4;
@@ -274,11 +274,16 @@ function pose(x, y, z, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) {
     orientation.setFromEuler(angles.set(rx, ry, rz)), dimensions.set(sx, sy, sz));
 }
 
-function axisPose(a, b, radius, lengthScale = 1.02) {
+function axisPose(a, b, radius, lengthScale = 1.02, baseOverlap = 0) {
   axisVector.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
   const length = Math.max(.001, axisVector.length());
-  return transform.compose(translation.set((a[0] + b[0]) * .5, (a[1] + b[1]) * .5, (a[2] + b[2]) * .5),
-    orientation.setFromUnitVectors(up, axisVector.divideScalar(length)), dimensions.set(radius, length * lengthScale, radius));
+  axisVector.divideScalar(length);
+  translation.set((a[0] + b[0]) * .5, (a[1] + b[1]) * .5, (a[2] + b[2]) * .5);
+  // Set the base into its supporting wood at a bend. The terminal end stays at its bud.
+  const overlap = Math.min(baseOverlap, .4 * length);
+  if (overlap) translation.addScaledVector(axisVector, -.5 * overlap);
+  return transform.compose(translation, orientation.setFromUnitVectors(up, axisVector),
+    dimensions.set(radius, length * lengthScale + overlap, radius));
 }
 
 function woodPose(a, b, radius, depth) {
@@ -688,7 +693,9 @@ export class MeadowScene {
       needle: instanced(this.surface, needle, roseParts, 80000),
       blossom: instanced(this.surface, plumBlossom(roseFlower()), roseParts, 2100),
       plum: instanced(this.surface, plums, fruitSkin, 2300),
-      trunk: instanced(this.surface, trunk.geometry, trunk.material, 16),
+      trunk: taperedWood(instanced(this.surface, new T.CylinderGeometry(1, 1, 1, 18), trunk, 128)),
+      shoot: taperedWood(instanced(this.surface, new T.CylinderGeometry(1, 1, 1, 7), new T.MeshStandardMaterial({roughness: .78}), 1200)),
+      winterBud: instanced(this.surface, new T.IcosahedronGeometry(1, 1), new T.MeshStandardMaterial({roughness: .81}), 550),
       moss: instanced(this.surface, mossTuft(randomSource(70197)),
         new T.MeshStandardMaterial({ vertexColors: true, roughness: .97, side: T.DoubleSide }), 8000, false),
     };
@@ -1424,12 +1431,34 @@ export class MeadowScene {
           return [px, root ? height + .010 + .008 * (-py) : height + py, pz];
         };
         if (root) color.copy(rootTip).lerp(deepRoot, T.MathUtils.clamp(-y * 1.32 + (1 - state) * .64, 0, .94));
-        else if (species === 4 && d[i + 12] === 0 && size > .025) {
-          color.setScalar(.74 + state * .26);
-          this.put(meshes.trunk, color, axisPose(at(0), at(1), size));
+        else if (species === 4) {
+          const thick = size > .034;
+          const mesh = thick ? meshes.trunk : meshes.shoot;
+          if (thick) color.setScalar(.72 + .28 * state);
+          else color.copy(deadWood).lerp(youngWood, state * Math.max(.08, 1 - age / 560))
+            .lerp(plumBark, Math.min(.76, size * 20));
+          const tipRadius = d[i + 14] || size * .38;
+          const sections = Math.abs(angle) > .055 ? 3 : 1;
+          let start = at(0), baseRadius = size;
+          for (let section = 1; section <= sections; section++) {
+            const t = section / sections, end = at(t);
+            const radius = T.MathUtils.lerp(size, tipRadius, t);
+            const joined = section > 1 || d[i + 13] !== 0;
+            this.put(mesh, color, axisPose(start, end, baseRadius, 1, joined ? baseRadius * .50 : 0));
+            mesh.geometry.getAttribute('endRatio').setX(mesh.count - 1, radius / baseRadius);
+            start = end;
+            baseRadius = radius;
+          }
+          if (d[i + 15]) {
+            const end = at(1), near = at(.88);
+            const radius = T.MathUtils.clamp(tipRadius * 1.25, .0019, .0044);
+            color.set('#795342').lerp(bud, .15 + .30 * variation);
+            this.put(meshes.winterBud, color, pose(...end, radius, radius * 1.55, radius,
+              Math.atan2(end[2] - near[2], end[1] - near[1]), 0, -Math.atan2(end[0] - near[0], end[1] - near[1])));
+          }
           continue;
         } else {
-          const skin = species === 4 ? plumBark : species === 5 ? yewBark : bark;
+          const skin = species === 5 ? yewBark : bark;
           color.copy(deadWood).lerp(youngWood, T.MathUtils.clamp(state * (1.4 - 0.001 * age), 0, 1)).lerp(skin, species === 3 ? .54 : .72);
         }
         let start = at(0);
@@ -1658,6 +1687,8 @@ export class MeadowScene {
       if (!mesh.userData.growInstances) return;
       mesh.dispose();
       mesh.instanceMatrix = growInstanceBuffer(mesh.instanceMatrix);
+      const taper = mesh.geometry.getAttribute('endRatio');
+      if (taper) mesh.geometry.setAttribute('endRatio', growInstanceBuffer(taper));
       if (mesh.instanceColor) mesh.instanceColor = growInstanceBuffer(mesh.instanceColor);
     }
     mesh.setMatrixAt(i, matrix);
@@ -1667,7 +1698,7 @@ export class MeadowScene {
 
   uploadInstances(mesh) {
     if (!mesh.count) return;
-    for (const buffer of [mesh.instanceMatrix, mesh.instanceColor]) {
+    for (const buffer of [mesh.instanceMatrix, mesh.instanceColor, mesh.geometry.getAttribute('endRatio')]) {
       if (!buffer) continue;
       buffer.clearUpdateRanges();
       buffer.addUpdateRange(0, mesh.count * buffer.itemSize);

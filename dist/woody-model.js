@@ -77,19 +77,27 @@ export function plumTrunk(random) {
   const map = new T.CanvasTexture(canvas);
   map.colorSpace = T.SRGBColorSpace;
   map.wrapS = T.RepeatWrapping;
-  const geometry = new T.CylinderGeometry(.46, 1.09, 1, 22, 12);
-  const position = geometry.getAttribute('position');
-  for (let i = 0; i < position.count; i++) {
-    const t = position.getY(i) + .5;
-    const taper = 1 - .82 * T.MathUtils.smoothstep(t, .78, 1);
-    position.setX(i, position.getX(i) * taper);
-    position.setZ(i, position.getZ(i) * taper);
-  }
-  geometry.computeVertexNormals();
-  return {
-    geometry,
-    material: new T.MeshStandardMaterial({ map, bumpMap: map, bumpScale: .029, roughness: .94 }),
+  return new T.MeshStandardMaterial({ map, bumpMap: map, bumpScale: .018, roughness: .94 });
+}
+
+// Scale the upper ring of each instance to the radius of its simulated continuation.
+// The depth pass uses the same silhouette as the visible wood.
+export function taperedWood(mesh) {
+  const taper = new T.InstancedBufferAttribute(new Float32Array(mesh.instanceMatrix.count), 1);
+  mesh.geometry.setAttribute('endRatio', taper.setUsage(T.DynamicDrawUsage));
+  const apply = shader => {
+    shader.vertexShader = 'attribute float endRatio;\n' + shader.vertexShader
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+        if (abs(objectNormal.y) < .5) objectNormal.y += 1.0 - endRatio;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        transformed.xz *= mix(1.0, endRatio, position.y + 0.5);`);
   };
+  mesh.material.onBeforeCompile = apply;
+  mesh.material.customProgramCacheKey = () => 'meadow-wood-taper';
+  mesh.customDepthMaterial = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking });
+  mesh.customDepthMaterial.onBeforeCompile = apply;
+  mesh.customDepthMaterial.customProgramCacheKey = () => 'meadow-wood-taper-depth';
+  return mesh;
 }
 
 export function mossTuft(random) {

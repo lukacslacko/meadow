@@ -1,5 +1,5 @@
 import * as T from './vendor/three.module.min.js';
-import { SNOW_DEPTH, SOIL_STRIDE } from './model-layout.js?v=15';
+import { SNOW_DEPTH, SOIL_STRIDE } from './model-layout.js?v=16';
 
 const maximumFlakes = 4200;
 

@@ -1,4 +1,4 @@
-use super::{row, unit, Climate, Genome, Kind, PatchSize, Point, Soil, WoodyPlant, TAU};
+use super::{row, unit, Climate, Genome, Kind, Point, Soil, Supply, WoodSpace, TAU};
 
 pub(super) struct Seedling {
     pub id: u32,
@@ -9,20 +9,14 @@ pub(super) struct Seedling {
     pub height: f32,
     pub water: f32,
     pub reserves: f32,
-    leaf_size: f32,
+    pub leaf_size: f32,
+    pub nitrogen: f32,
     greenness: f32,
-    yaw: f32,
+    pub yaw: f32,
+    root_dirs: [Point; 3],
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Neighbor {
-    pub pos: Point,
-    pub shade_radius: f32,
-    pub root_radius: f32,
-    pub size: f32,
-    pub canopy: f32,
-}
-
 pub(super) enum Fate {
     Growing,
     Established,
@@ -42,52 +36,57 @@ impl Seedling {
             reserves: 0.46,
             leaf_size: 0.12,
             greenness: 0.84,
+            nitrogen: 0.65,
             yaw,
+            root_dirs: core::array::from_fn(|i| {
+                let turn = yaw + i as f32 * TAU / 3.;
+                Point::new(turn.cos(), -0.52, turn.sin())
+            }),
         }
+    }
+
+    pub fn tip(&self) -> Point {
+        self.pos.offset(
+            Point::new(0.13 * self.root_dirs[0].x, 1., 0.13 * self.root_dirs[0].z),
+            self.height,
+        )
+    }
+
+    pub fn root_tips(&self) -> [Point; 3] {
+        self.root_dirs
+            .map(|dir| self.pos.offset(dir, 0.032 + self.height * 0.61))
     }
 
     pub fn advance(
         &mut self,
-        soil: &mut Soil,
+        soil: &Soil,
         climate: &Climate,
-        density: f32,
-        neighbors: &[Neighbor],
+        uptake: Supply,
+        transmission: f32,
+        solids: &WoodSpace,
     ) -> Fate {
         self.age = self.age.saturating_add(1);
-        let mut cover: f32 = 0.0;
-        let mut roots: f32 = 0.0;
-        for neighbor in neighbors {
-            let dx = self.pos.x - neighbor.pos.x;
-            let dz = self.pos.z - neighbor.pos.z;
-            let distance = dx * dx + dz * dz;
-            let overlap = unit(1.0 - distance / (neighbor.shade_radius * neighbor.shade_radius));
-            let reach = unit(1.0 - distance / (neighbor.root_radius * neighbor.root_radius));
-            cover += overlap * neighbor.canopy;
-            roots += reach * neighbor.size;
-        }
-
         let warm = unit((climate.temperature - 4.0) / 16.0);
-        let shade = soil.shade * unit((soil.canopy - self.height + 0.08) * 2.6);
-        let light = unit(climate.sunlight * 1.59 / (1.0 + cover * 1.74 + shade * 1.6));
-        let moisture = unit((soil.water - 0.115 + self.genes[0] * 0.065) / 0.38)
-            * (1.0 - 0.59 * unit((soil.water - 0.84) / 0.16));
-        let access = moisture / (1.0 + roots * 0.73 + (density - 1.0).max(0.0) * 0.16);
+        let shade = soil.shade.min(0.9) * unit((soil.canopy - self.height + 0.08) * 2.6);
+        let light = unit(climate.sunlight * 1.55 * transmission * (1.0 - 0.72 * shade));
+        let access = uptake.water * (1.0 - 0.65 * unit((soil.water - 0.84) / 0.16));
         self.water += (access - self.water) * 0.21;
+        self.nitrogen += (uptake.nitrogen - self.nitrogen) * 0.13;
         let shade_tolerance = match self.kind {
-            Kind::Yew => 0.69,
-            Kind::Rose => 0.88,
-            Kind::Plum => 1.16,
+            Kind::Yew => 0.68,
+            Kind::Rose => 0.91,
+            Kind::Plum => 1.12,
         };
-        let carbon = light.powf(shade_tolerance) * self.water * warm * unit(soil.nitrogen + 0.42);
+        let carbon = light.powf(shade_tolerance) * self.water.min(self.nitrogen) * warm;
         let activity = warm * unit((climate.daylight - 8.4) / 2.9);
         let frost = unit((-3.0 - climate.temperature) / 8.0) * (1.0 - self.genes[0] * 0.36);
         let drought = unit((0.32 - self.water) / 0.32);
         self.reserves = unit(
-            self.reserves + 0.044 * carbon
-                - 0.0031 * activity
+            self.reserves + 0.040 * carbon
+                - 0.00052
+                - 0.0115 * activity * shade_tolerance
                 - 0.008 * warm * drought
-                - 0.009 * frost
-                - 0.0032 * activity * unit(density / 8.0),
+                - 0.009 * frost,
         );
         let leaf_target = if self.kind == Kind::Yew {
             1.0
@@ -98,12 +97,16 @@ impl Seedling {
         self.greenness +=
             (unit(0.18 + self.reserves * 0.90 - frost * 0.57) - self.greenness) * 0.13;
         let growth = (carbon - (0.115 + 0.020 * shade_tolerance)).max(0.0);
-        self.height += (0.0033 + 0.0023 * self.genes[1]) * growth * (0.48 + 0.52 * self.reserves);
-        soil.water = (soil.water - 0.0026 * self.height * self.water * warm).max(0.0);
-        soil.nitrogen = (soil.nitrogen - growth * self.height * 0.0011).max(0.025);
-
+        let old_height = self.height;
+        self.height += (0.0042 + 0.0026 * self.genes[1]) * growth * (0.48 + 0.52 * self.reserves);
+        if solids.blocked(self.id, self.pos, self.tip(), 0.0014 + self.height * 0.013) {
+            self.height = old_height;
+            if solids.blocked(self.id, self.pos, self.tip(), 0.0014 + old_height * 0.013) {
+                return Fate::Dead;
+            }
+            self.reserves = (self.reserves - 0.016 * warm).max(0.);
+        }
         if self.reserves <= 0.002 {
-            soil.litter += self.height * (0.019 + 0.036 * self.leaf_size);
             Fate::Dead
         } else if self.height
             > match self.kind {
@@ -129,10 +132,7 @@ impl Seedling {
 
     pub fn append(&self, out: &mut Vec<f32>) {
         let id = self.id as f32;
-        let tip = self.pos.offset(
-            Point::new(0.13 * self.yaw.cos(), 1.0, 0.13 * self.yaw.sin()),
-            self.height,
-        );
+        let tip = self.tip();
         let radius = 0.0014 + self.height * 0.013;
         row(
             out,
@@ -143,6 +143,8 @@ impl Seedling {
             [1.0, self.age as f32, self.water, 0.0, 0.0, 0.0],
             self.kind,
         );
+        let crown_row = out.len() - super::STRIDE;
+        out[crown_row + 14] = self.nitrogen;
         row(
             out,
             id,
@@ -152,12 +154,12 @@ impl Seedling {
             [radius, self.age as f32, 1.0, self.height * 0.08, 0.0, 0.0],
             self.kind,
         );
-        for i in 0..3 {
-            let yaw = self.yaw + i as f32 * TAU / 3.0;
-            let root = self.pos.offset(
-                Point::new(yaw.cos(), -0.52, yaw.sin()),
-                0.032 + self.height * 0.61,
-            );
+        if self.kind == Kind::Plum {
+            let start = out.len() - super::STRIDE;
+            out[start + 14] = 0.0011 + self.height * 0.003;
+            out[start + 15] = 1.;
+        }
+        for (i, root) in self.root_tips().into_iter().enumerate() {
             row(
                 out,
                 id,
@@ -192,46 +194,59 @@ impl Seedling {
     }
 }
 
-pub(super) fn neighbor(tree: &WoodyPlant) -> Neighbor {
-    let height = tree
-        .twigs
-        .iter()
-        .filter(|axis| !axis.dead)
-        .map(|axis| axis.tip.y)
-        .fold(0.0, f32::max);
-    let root_radius = 0.65 + height * 0.62;
-    let shade_radius = 0.33 + height * if tree.kind == Kind::Plum { 0.65 } else { 0.56 };
-    let leaves = tree.foliage;
-    let fraction = unit(
-        leaves
-            / match tree.kind {
-                Kind::Plum => 850.0,
-                Kind::Yew => 1600.0,
-                Kind::Rose => 108.0,
-            },
-    );
-    Neighbor {
-        pos: tree.crown,
-        shade_radius,
-        root_radius,
-        size: unit(height / 3.1) * 2.2,
-        canopy: fraction * unit(height / 2.5) * 2.45,
-    }
+pub(super) struct DeadRadicle {
+    owner: u32,
+    species: Kind,
+    slot: usize,
+    start: Point,
+    end: Point,
+    radius: f32,
+    cell: usize,
+    mass: f32,
+    remaining: f32,
+    age: u16,
 }
-
-pub(super) fn density(census: &[f32], patch: PatchSize, pos: Point) -> f32 {
-    let side = patch.grid();
-    let cell = patch.cell(pos.x, pos.z);
-    let x = cell % side;
-    let z = cell / side;
-    let mut count = census[cell];
-    for row in z.saturating_sub(1)..=(z + 1).min(side - 1) {
-        for col in x.saturating_sub(1)..=(x + 1).min(side - 1) {
-            let near = row * side + col;
-            if near != cell {
-                count += 0.55 * census[near];
-            }
-        }
+impl DeadRadicle {
+    pub fn from_seedling(s: &Seedling, patch: super::PatchSize) -> [Self; 3] {
+        let tips = s.root_tips();
+        core::array::from_fn(|i| Self {
+            owner: s.id,
+            species: s.kind,
+            slot: i,
+            start: s.pos,
+            end: tips[i],
+            radius: (0.0014 + s.height * 0.013) * 0.58,
+            cell: patch.cell(tips[i].x, tips[i].z),
+            mass: s.height * 0.02 / 3.,
+            remaining: 1.,
+            age: s.age,
+        })
     }
-    count
+    pub fn decay(&mut self, soil: &mut [Soil], temperature: f32) -> bool {
+        let tile = &mut soil[self.cell];
+        let next = self.remaining * (1. - super::decay_activity(tile, temperature) * 0.024);
+        let next = if next < 0.043 { 0. } else { next };
+        tile.litter += self.mass * (self.remaining - next);
+        self.remaining = next;
+        self.age = self.age.saturating_add(1);
+        next > 0.
+    }
+    pub fn append(&self, out: &mut Vec<f32>) {
+        row(
+            out,
+            self.owner as f32,
+            2.,
+            self.start,
+            self.end,
+            [
+                self.radius * self.remaining.sqrt(),
+                self.age as f32,
+                0.,
+                0.009,
+                0.,
+                self.slot as f32,
+            ],
+            self.species,
+        );
+    }
 }

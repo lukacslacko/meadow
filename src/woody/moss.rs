@@ -18,13 +18,21 @@ impl BarkMoss {
         Self {
             cells: [Cell {
                 moisture: 0.25,
-                cover: 0.002,
+                cover: 0.,
             }; SIDES * HEIGHTS],
         }
     }
 
-    pub fn advance(&mut self, trunk: &Axis, soil: &Soil, climate: &Climate) {
+    fn substrate(trunk: &Axis) -> f32 {
         if trunk.broken || trunk.length < 0.30 {
+            return 0.;
+        }
+        unit((trunk.radius() - 0.022) / 0.05) * unit((f32::from(trunk.age) - 600.) / 900.)
+    }
+
+    pub fn advance(&mut self, trunk: &Axis, soil: &Soil, climate: &Climate) {
+        let bark = Self::substrate(trunk);
+        if bark == 0. {
             return;
         }
         let warmth = unit((climate.temperature + 1.0) / 16.0)
@@ -49,14 +57,14 @@ impl BarkMoss {
             let mortality = 0.00045 + (1.0 - cell.moisture).powi(3) * (0.004 + 0.012 * exposure);
             let space = 1.0 - cell.cover;
             cell.cover = unit(
-                cell.cover + activity * space * (0.00042 + 0.038 * cell.cover)
+                cell.cover + bark * activity * space * (0.00032 + 0.029 * cell.cover)
                     - mortality * cell.cover,
             );
         }
     }
 
     pub fn append(&self, out: &mut Vec<f32>, id: u32, trunk: &Axis) {
-        if trunk.broken || trunk.length < 0.30 {
+        if Self::substrate(trunk) == 0. {
             return;
         }
         let length = (trunk.length * 0.46).min(1.65);
@@ -65,11 +73,12 @@ impl BarkMoss {
             let height = (slot / SIDES) as f32 / HEIGHTS as f32;
             let t = (0.035 + length * (height + 0.5 / HEIGHTS as f32)) / trunk.length;
             let center = trunk.at(t);
-            let radius = trunk.radius() * (1.07 - t * 0.63);
+            let radius = trunk.surface_radius(t, trunk.radius());
             let p = center.offset(
                 Point::new(sine(angle), 0.0, sine(angle + TAU / 4.0)),
                 radius,
             );
+            // Bare cells also count toward the inspector's mean on each side.
             row(
                 out,
                 id as f32,
@@ -90,9 +99,15 @@ mod tests {
 
     #[test]
     fn moist_shaded_bark_outgrows_exposed_or_dry_bark() {
-        let trunk = new_axis(None, 0.0, 0, 0.0, 0.99, 3.0, false, true);
+        let mut trunk = new_axis(None, 0.0, 0, 0.0, 0.99, 3.0, false, true);
+        trunk.age = 2600;
+        trunk.thickness = 0.15;
         let mut wet = BarkMoss::new();
         let mut dry = BarkMoss::new();
+        let mut bare = Vec::new();
+        wet.append(&mut bare, 1, &trunk);
+        assert_eq!(bare.len(), SIDES * HEIGHTS * super::super::STRIDE);
+        assert!(bare.chunks_exact(super::super::STRIDE).all(|r| r[10] == 0.));
         let climate = Climate {
             temperature: 16.0,
             daylight: 13.0,

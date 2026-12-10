@@ -77,8 +77,8 @@ fn main() -> ExitCode {
     results.sort_unstable_by_key(|(index, _)| *index);
     for (index, s) in results {
         println!(
-            "Patch {:>3}: {:>4.0} grass, {:>4.0} daisies, {:>4.0} clover, {:>4.0} seeds, {:>2.0}% moisture",
-            index + 1, s[6], s[7], s[8], s[10], s[12] * 100.0,
+            "Patch {:>3}: {:>4.0} grass, {:>4.0} daisies, {:>4.0} clover, {:>4.0} seeds, {:>2.0}% moisture, {:.0} plums (including seedlings), {:.0} woody root axes",
+            index + 1, s[6], s[7], s[8], s[10], s[12] * 100.0, s[39], s[38],
         );
     }
     println!(

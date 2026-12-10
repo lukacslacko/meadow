@@ -30,7 +30,7 @@ fn simulation_pool(threads: usize) -> Result<ThreadPool, rayon::ThreadPoolBuildE
 #[no_mangle]
 pub extern "C" fn meadow_create() -> *mut MeadowEngine {
     let available = std::thread::available_parallelism().map_or(1, usize::from);
-    let pool = match simulation_pool(available.min(8)) {
+    let pool = match simulation_pool(available) {
         Ok(pool) => pool,
         Err(_) => return std::ptr::null_mut(),
     };

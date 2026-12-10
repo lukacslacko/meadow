@@ -20,7 +20,9 @@ Choose **Walk** for an eye-level view. Use **WASD**, the arrow keys, or the on-s
 
 Choose **Species → European plum → Inspect** to see the tree's organs, including individual leaves, flowers, live and fallen fruit, branches, and branching roots. The plum is based on the self-fertile ‘Victoria’ cultivar. Winter chilling and subsequent warmth open the buds. A single tree can set fruit, and visiting bees increase the chance of pollination. Fallen ripe plums leave one pit each, and some pits are carried farther by passing wildlife. Seedlings inherit varied traits within this simplified self-fertile plum model. [RHS cultivar profile](https://www.rhs.org.uk/plants/86954/prunus-domestica-victoria-d/details) · [European plum pollination field study](https://research.wur.nl/en/publications/flowering-and-pollination-studies-with-european-plum-prunus-domes/)
 
-Woody seeds can germinate near living adults after enough chilling and warm, moist days. Seedlings start as small stems with a few leaves and can remain small, establish, or die. Their chances depend on light, soil moisture and nutrients, frost, and competition from nearby roots and seedlings. The rates are approximate. [Temperate forest study on light and density-dependent seedling mortality](https://onlinelibrary.wiley.com/doi/10.1111/jvs.12992)
+Woody seeds can germinate near living adults after enough chilling and warm, moist days. Some wild pits are eaten or decay before they germinate. A germinating plum starts with one slender, leafy stem. The same stem thickens as it supports more shoots. Side buds form the first scaffold limbs, and a surviving lateral can become the leader after a break. Mature crowns continue making shoots, shedding shaded or drought-stressed limbs, and replacing old fruiting wood. Young, smooth stems acquire moss only after the bark has developed under suitable conditions. [Plum shoot architecture](https://doi.org/10.1111/nph.13204) · [University of California plum and prune guide](https://ipm.ucanr.edu/home-and-landscape/pruning-plum-and-prune-trees/)
+
+Roots of plums, yews, roses, and their seedlings draw from a shared daily supply of water and mineral nitrogen. The model groups the 12 cm soil cells into 48 cm feeding zones for the fine roots. Crowded roots receive a smaller share, and grass and flower cover also affects the available supply. Seedlings can persist as small stems in shade, exhaust their reserves and die, or grow into a gap. Dead roots thin in place and return material to the soil. The uptake and mortality rates are approximate. [Central European field experiment on belowground competition](https://doi.org/10.1007/s10342-010-0473-1) · [Temperate forest study on light and seedling mortality](https://onlinelibrary.wiley.com/doi/10.1111/jvs.12992)
 
 The lower trunk has separate bark cells for moisture and moss cover. Rain wets each cell, and low bark also picks up moisture from the soil. Light, temperature, and airflow control drying, so south-facing bark usually dries faster in this northern-hemisphere model. Click **View trunk** for a close-up, then use the compass and the inspector's four readings to compare sides. The model represents one kind of moss. Real distributions also depend on bark chemistry, slope, and species. [Latvian field study](https://eeb.lu.lv/EEB/2006/Mezaka.shtml)
 
@@ -38,6 +40,8 @@ Decay responds to local soil moisture, temperature, and decomposer activity. Lea
 
 Brittle canes and slender branches can split into two or three pieces on impact. Small pieces can roll or shift sideways into a lower resting position. Large pieces rest on the terrain and against older wood. Landings and disappearing supports trigger local checks, and the full patch settles at least every 14 simulated days. Playback and time jumps use the same resting poses.
 
+The current solid parts of a log or standing snag block emerging seedlings and young shoots. Wood that falls or settles onto a sapling can break it. As fragments split, shrink, and move, seeds can establish in the gaps that actually open.
+
 Rain, local soil moisture, shade, and contact with the ground affect decay. Bark weathers and peels, rotten wood loses strength, and larger pieces can develop cavities, flatten, and break again. Fragments retain their remaining biomass and eventually return it to local soil litter. The visible stages are loosely based on field descriptions of coarse woody debris. [Forest Service downed wood field guide](https://research.fs.usda.gov/sites/default/files/2024-09/wo-v9-4_sep2024_fg_nfi_natl.pdf#page=192)
 
 Moss grows on moist wood. Fungal colonization helps break wood down, and the simulation draws shelf fungi and short-lived gilled mushrooms when their growth conditions are met. These are simplified groups informed by studies of European deadwood. Click a larger piece of fallen wood to see how much bark and strength it retains and how much moss and fungus has colonized it. [European deadwood fungi and bryophytes study](https://doi.org/10.1016/j.biocon.2006.02.004) · [Fungal succession on fallen beech](https://repository.naturalis.nl/pub/531930)
@@ -46,7 +50,7 @@ Moss grows on moist wood. Fungal colonization helps break wood down, and the sim
 
 Unzip the macOS download and open **Meadow Simulator.app** on an Apple Silicon Mac running macOS 14 or later. The app runs locally. Its web view draws the 3D scene and the simulation runs as native Rust in the macOS process.
 
-Choose **Jump ahead** to set the CPU thread count. The app defaults to eight threads on machines with at least eight available. The benchmark below measures the engine and excludes drawing and progress updates.
+Choose **Jump ahead** to set the CPU thread count. The app defaults to all available CPU cores. Independent soil strips, herb populations, woody plants, and ground litter can advance concurrently. Workers finish each simulated day together so that the next day starts with consistent light, water, seeds, and fallen wood. The GPU draws the scene. The benchmark below times the native simulation with drawing and progress updates excluded.
 
 To build the app on a Mac with Rust and the Xcode command-line tools, run `bash desktop/build.sh`. The default output is `target/Meadow Simulator.app`.
 
@@ -62,12 +66,14 @@ cargo build --release --lib --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/meadow_sim.wasm dist/meadow.wasm
 ```
 
-The native benchmark accepts years, patch count, patch size, and threads per patch. With no arguments it runs one small patch per available core for 100 years. To compare worker counts for one large patch:
+The native benchmark accepts years, patch count, patch size, and threads per patch. With no arguments it runs one small patch per available core for 100 years. These commands compare a single thread with all available cores on the same 12 × 12 m patch.
 
 ```sh
-cargo run --release --bin benchmark -- 100 1 large 1
-cargo run --release --bin benchmark -- 100 1 woodland 8
+cargo run --release --bin benchmark -- 100 1 woodland 1
+cargo run --release --bin benchmark -- 100 1 woodland
 ```
+
+On a 12-core Apple M2 Pro, a release build took 50 seconds to advance the default 12 × 12 m patch by 100 years with 12 workers. Version 1.8 took 240 seconds with the same starting seed (87236419) and worker count. This comparison includes both the engine changes and the different stand that develops under the new growth model.
 
 ## Model
 

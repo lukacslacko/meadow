@@ -1,6 +1,6 @@
-import { MeadowScene } from './scene.js?v=15';
-import { NativeSimulation } from './native.js?v=15';
-import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=15';
+import { MeadowScene } from './scene.js?v=16';
+import { NativeSimulation } from './native.js?v=16';
+import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=16';
 
 const icons = {
   sprout: '<path d="M12 21c0-6 0-10 5-14M12 15c-1-5-4-7-8-7 0 5 3 7 8 7M12 12c1-6 4-8 9-8-1 5-4 8-9 8M8 21h8"/>',
@@ -295,13 +295,13 @@ function inspectShrub() {
   if (kind !== 5) details.push(['Flowers', counts[ROSE_PART.flower]], [kind === 4 ? 'Plums' : 'Hips', counts[ROSE_PART.hip]]);
   details.push([kind === 5 ? 'Fallen needles' : 'Fallen leaves', counts[ROSE_PART.leafLitter]], ['Fallen wood pieces', counts[ROSE_PART.woodLitter]]);
   if (kind === 3) details.push(['New canes', fmt(crown[13])]);
-  if (kind === 4) details.push(['Fallen plums', counts[ROSE_PART.fruitLitter]]);
-  if (crown[12] === 0) details.push(['Hydration', percent(crown[10])]);
+  if (kind === 4) details.push(['New shoots', fmt(crown[13])], ['Fallen plums', counts[ROSE_PART.fruitLitter]]);
+  if (crown[12] === 0) details.push(['Hydration', percent(crown[10])], ['Nitrogen supply', percent(crown[14])]);
   const bark = kind === 4 && barkCells[0]
     ? `<h3 class="inspect-group">Moss on lower bark</h3><div class="moss-readings">${[['North', 2], ['East', 1], ['South', 0], ['West', 3]].map(([side, index]) => `<div>${side}<strong>${percent(moss[index] / barkCells[index])}</strong></div>`).join('')}</div>
       <button class="button subtle inspect-bark" type="button" id="inspect-bark">View trunk</button>`
     : '';
-  const stage = crown[12] > 0 ? ' · Dead' : crown[8] === WOODY_SEEDLING ? ' · Seedling' : '';
+  const stage = crown[12] > 0 ? ' · Dead' : crown[8] === WOODY_SEEDLING ? ' · Seedling' : kind === 4 && height < 2 ? ' · Sapling' : '';
   $('inspect').innerHTML = `<h2>${species.name}</h2><p><i>${species.latin}</i> · ${fmt(crown[9])} days old${stage}</p>
     ${bark}<div class="inspect-grid">${details.map(([name, value]) => `<div>${name}<strong>${typeof value === 'number' ? fmt(value) : value}</strong></div>`).join('')}</div>`;
   $('inspect-bark')?.addEventListener('click', () => {
@@ -603,7 +603,7 @@ try {
     failure('The 3D renderer lost its connection. Reload the page to resume.');
   });
   const native = globalThis.webkit?.messageHandlers?.meadow;
-  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=15', { type: 'module' });
+  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=16', { type: 'module' });
   worker.onerror = error => failure(`The simulation worker stopped. ${error.message || 'Reload the page to resume.'}`);
   worker.onmessage = ({ data }) => {
     switch (data.type) {

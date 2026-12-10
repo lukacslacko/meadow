@@ -24,10 +24,60 @@ pub(super) struct Totals {
     pub recycled: f32,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Cover {
+    shoots: u16,
+    flowers: u16,
+    canopy: f32,
+    shade: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Census {
+    cover: Vec<Cover>,
+    pub flowers: Vec<usize>,
+    pub pollen: [f64; 4],
+    pub donors: usize,
+}
+
+impl Census {
+    fn clear(&mut self, cells: usize) {
+        self.cover.resize(cells, Cover::default());
+        self.cover.fill(Cover::default());
+        self.flowers.clear();
+        self.donors = 0;
+        self.pollen = [0.; 4];
+    }
+    fn record(&mut self, first: usize, index: usize, p: &Plant) {
+        if !p.alive() {
+            return;
+        }
+        let cell = &mut self.cover[p.cell as usize - first];
+        cell.shoots += u16::from(p.kind == 0);
+        cell.flowers += u16::from(p.kind != 0);
+        if p.stage == DORMANT {
+            return;
+        }
+        cell.canopy = cell.canopy.max(p.height);
+        cell.shade += p.height * if p.kind == 0 { 0.18 } else { 0.42 };
+        if p.stage == FLOWERING {
+            if p.kind == 0 {
+                for (sum, gene) in self.pollen.iter_mut().zip(p.genes) {
+                    *sum += f64::from(gene);
+                }
+                self.donors += 1;
+            } else {
+                self.flowers.push(index);
+            }
+        }
+    }
+}
+
 pub(super) struct Region {
     pub plants: Vec<Plant>,
     pub births: Vec<Birth>,
     pub totals: Totals,
+    pub census: Census,
     rng: Rng,
 }
 
@@ -49,6 +99,7 @@ impl Region {
             plants: Vec::new(),
             births: Vec::new(),
             totals: Totals::default(),
+            census: Census::default(),
             rng: Rng::new(1),
         }
     }
@@ -56,7 +107,29 @@ impl Region {
     pub fn reset(&mut self, seed: u32) {
         self.plants.clear();
         self.births.clear();
+        self.census.cover.clear();
         self.rng = Rng::new(seed);
+    }
+
+    pub fn prepare_ground(&mut self, first: usize, soil: &mut [Soil], water: &mut [f32]) {
+        if self.census.cover.len() != soil.len() {
+            self.census.clear(soil.len());
+            for (index, p) in self.plants.iter().enumerate() {
+                self.census.record(first, index, p);
+            }
+        }
+        for ((tile, previous), c) in soil.iter_mut().zip(water).zip(&self.census.cover) {
+            *previous = tile.water;
+            tile.shoots = c.shoots;
+            tile.flowers = c.flowers;
+            tile.shade = c.shade;
+            tile.canopy = c.canopy;
+            tile.obstruction = 0.;
+        }
+    }
+
+    pub fn record_clone(&mut self, first: usize, index: usize) {
+        self.census.record(first, index, &self.plants[index]);
     }
 
     pub fn advance(&mut self, first_cell: usize, soil: &mut [Soil], day: &Day<'_>) {
@@ -70,7 +143,9 @@ impl Region {
         }
 
         let before = self.plants.len();
-        for p in &mut self.plants {
+        self.census.clear(soil.len());
+        let mut retained = 0;
+        self.plants.retain_mut(|p| {
             p.age = p.age.saturating_add(1);
             p.phase_age = p.phase_age.saturating_add(1);
             let soil = &mut soil[p.cell as usize - first_cell];
@@ -316,8 +391,13 @@ impl Region {
                     clone: false,
                 });
             }
-        }
-        self.plants.retain(|plant| plant.id != 0);
+            if p.id == 0 {
+                return false;
+            }
+            self.census.record(first_cell, retained, p);
+            retained += 1;
+            true
+        });
         self.totals.removed = before - self.plants.len();
     }
 }
