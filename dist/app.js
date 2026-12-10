@@ -1,4 +1,4 @@
-import { MeadowScene } from './scene.js?v=12';
+import { MeadowScene } from './scene.js?v=14';
 import { NativeSimulation } from './native.js?v=12';
 import { PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=12';
 

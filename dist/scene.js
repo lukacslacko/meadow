@@ -442,6 +442,12 @@ function instanced(scene, geometry, material, capacity, shadow = true) {
   return mesh;
 }
 
+function growInstanceBuffer(buffer) {
+  const expanded = new T.InstancedBufferAttribute(new Float32Array(buffer.array.length * 2), buffer.itemSize);
+  expanded.array.set(buffer.array);
+  return expanded.setUsage(buffer.usage);
+}
+
 function groundScatter(parent, scale) {
   const rng = randomSource(80981);
   const stone = new T.IcosahedronGeometry(1, scale > 3 ? 0 : 1);
@@ -683,6 +689,7 @@ export class MeadowScene {
       moss: instanced(this.surface, mossTuft(randomSource(70197)),
         new T.MeshStandardMaterial({ vertexColors: true, roughness: .97, side: T.DoubleSide }), 8000, false),
     };
+    for (const mesh of Object.values(this.roseMeshes)) mesh.userData.growInstances = true;
 
     const dryLeaves = new T.MeshStandardMaterial({ vertexColors: true, roughness: .96, side: T.DoubleSide });
     const litterLeaf = roseLeaf(true);
@@ -1636,7 +1643,12 @@ export class MeadowScene {
 
   put(mesh, color, matrix) {
     const i = mesh.count;
-    if (i >= mesh.instanceMatrix.count) return;
+    if (i >= mesh.instanceMatrix.count) {
+      if (!mesh.userData.growInstances) return;
+      mesh.dispose();
+      mesh.instanceMatrix = growInstanceBuffer(mesh.instanceMatrix);
+      if (mesh.instanceColor) mesh.instanceColor = growInstanceBuffer(mesh.instanceColor);
+    }
     mesh.setMatrixAt(i, matrix);
     if (color) mesh.setColorAt(i, color);
     mesh.count++;
