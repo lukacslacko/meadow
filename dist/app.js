@@ -1,6 +1,6 @@
-import { MeadowScene } from './scene.js?v=11';
-import { NativeSimulation } from './native.js?v=11';
-import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=11';
+import { MeadowScene } from './scene.js?v=12';
+import { NativeSimulation } from './native.js?v=12';
+import { PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=12';
 
 const icons = {
   sprout: '<path d="M12 21c0-6 0-10 5-14M12 15c-1-5-4-7-8-7 0 5 3 7 8 7M12 12c1-6 4-8 9-8-1 5-4 8-9 8M8 21h8"/>',
@@ -47,7 +47,7 @@ const kinds = [
   { name: 'European plum', latin: 'Prunus domestica', summary: 39, minGrid: 100, icon: 'sprout', color: 'bloom-color', genes: [51, 55, 58, 72] },
   { name: 'Common yew', latin: 'Taxus baccata', summary: 40, minGrid: 50, icon: 'leaf', color: 'leaf-color', genes: [74, 39, 45, 61] },
 ];
-const stages = ['Seed', 'Seedling', 'Growing', 'Flowering', 'Setting seed', 'Dry litter', 'Dormant', 'Airborne seed'];
+const stages = ['Seed', 'Seedling', 'Growing', 'Flowering', 'Setting seed', 'Dry litter', 'Dormant', 'Airborne seed', 'Developing seed head'];
 const traitNames = ['Drought tolerance', 'Growth rate', 'Mature height', 'Pigment'];
 const initialConditions = [62, 76, 13, 58];
 const conditionIds = ['rainfall', 'sunlight', 'temperature', 'bees'];
@@ -70,6 +70,7 @@ let lastAdvance = -Infinity;
 let plants;
 let soil;
 let shrubs;
+let woodyPopulations = [];
 let selected = null;
 let selectedShrub = null;
 let selectedSoil = null;
@@ -163,7 +164,13 @@ function updateStats(summary) {
   for (const [id, index] of Object.entries({ landed: 20, germinated: 18, clones: 21, pollinations: 22, deaths: 19, birds: 24 })) {
     $(id).textContent = fmt(summary[index]);
   }
-  for (let i = 0; i < kinds.length; i++) $(`population-${i}`).textContent = `${fmt(summary[kinds[i].summary ?? 6 + i])} alive`;
+  for (const [i, species] of kinds.entries()) {
+    const alive = summary[species.summary ?? 6 + i];
+    const seedlings = woodyPopulations[i].seedlings;
+    $(`population-${i}`).textContent = seedlings
+      ? `${fmt(alive - seedlings)} established · ${fmt(seedlings)} ${seedlings === 1 ? 'seedling' : 'seedlings'}`
+      : `${fmt(alive)} alive`;
+  }
 
   const day = summary[0] % 365;
   $('viewport-date').textContent = $('date').textContent = dateFormat.format(new Date(Date.UTC(2025, 0, 1 + day)));
@@ -214,8 +221,9 @@ function inspectPlant() {
     return;
   }
   const origin = p[15] === 1 ? 'Rhizome spread' : p[15] === 2 ? 'Sown seed' : p[12] ? 'Naturally dispersed seed' : 'Initial meadow';
+  const stage = stages[p[4]] + (p[4] === PLANT_HEADING ? ` (${percent(p[14])})` : '');
   $('inspect').innerHTML = `<h2>${kinds[p[3]].name}</h2>
-    <p>${stages[p[4]]} · ${p[5]} days old<br>${origin} · Generation ${p[13]}</p>
+    <p>${stage} · ${p[5]} days old<br>${origin} · Generation ${p[13]}</p>
     <div class="inspect-grid">${traitNames.map((name, i) => `<div>${name}<strong>${percent(p[8 + i])}</strong></div>`).join('')}</div>`;
 }
 
@@ -279,7 +287,8 @@ function inspectShrub() {
     ? `<h3 class="inspect-group">Moss on lower bark</h3><div class="moss-readings">${[['North', 2], ['East', 1], ['South', 0], ['West', 3]].map(([side, index]) => `<div>${side}<strong>${percent(moss[index] / barkCells[index])}</strong></div>`).join('')}</div>
       <button class="button subtle inspect-bark" type="button" id="inspect-bark">View trunk</button>`
     : '';
-  $('inspect').innerHTML = `<h2>${species.name}</h2><p><i>${species.latin}</i> · ${fmt(crown[9])} days old${crown[12] > 0 ? ' · Dead' : ''}</p>
+  const stage = crown[12] > 0 ? ' · Dead' : crown[8] === WOODY_SEEDLING ? ' · Seedling' : '';
+  $('inspect').innerHTML = `<h2>${species.name}</h2><p><i>${species.latin}</i> · ${fmt(crown[9])} days old${stage}</p>
     ${bark}<div class="inspect-grid">${details.map(([name, value]) => `<div>${name}<strong>${typeof value === 'number' ? fmt(value) : value}</strong></div>`).join('')}</div>`;
   $('inspect-bark')?.addEventListener('click', () => {
     switchView('surface');
@@ -287,12 +296,24 @@ function inspectShrub() {
   });
 }
 
-function firstWoodyPlant(kind) {
-  if (!shrubs) return null;
+function countWoodyPlants() {
+  const populations = kinds.map(() => ({ seedlings: 0, firstSeedling: null, firstEstablished: null }));
   for (let i = 0; i < shrubs.length; i += SHRUB_STRIDE) {
-    if (shrubs[i + 1] === ROSE_PART.crown && shrubs[i + 20] === kind && shrubs[i + 12] === 0) return shrubs[i];
+    if (shrubs[i + 1] !== ROSE_PART.crown || shrubs[i + 12] !== 0) continue;
+    const population = populations[shrubs[i + 20]];
+    if (shrubs[i + 8] === WOODY_SEEDLING) {
+      population.seedlings++;
+      population.firstSeedling ??= shrubs[i];
+    } else {
+      population.firstEstablished ??= shrubs[i];
+    }
   }
-  return null;
+  return populations;
+}
+
+function firstWoodyPlant(kind) {
+  const population = woodyPopulations[kind];
+  return population?.firstEstablished ?? population?.firstSeedling ?? null;
 }
 
 function inspectFirst(kind) {
@@ -568,7 +589,7 @@ try {
     failure('The 3D renderer lost its connection. Reload the page to resume.');
   });
   const native = globalThis.webkit?.messageHandlers?.meadow;
-  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=11', { type: 'module' });
+  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=12', { type: 'module' });
   worker.onerror = error => failure(`The simulation worker stopped. ${error.message || 'Reload the page to resume.'}`);
   worker.onmessage = ({ data }) => {
     switch (data.type) {
@@ -585,6 +606,7 @@ try {
         plants = data.plants;
         soil = data.soil;
         shrubs = data.shrubs;
+        woodyPopulations = countWoodyPlants();
         if (activeGrid !== data.grid) {
           activeGrid = data.grid;
           scene.setGrid(activeGrid);

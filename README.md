@@ -4,6 +4,8 @@ The 12 × 12 m temperate patch starts with a European plum, a common yew, a dog 
 
 Choose **Reset** and use **Patch size** to switch between 12 × 12 m, 6 × 6 m, and 2.4 × 2.4 m. To start on bare soil, choose **Start empty**. This clears plants and seeds while keeping the current climate settings. Choose **Sow seeds** and **Place on patch** to start a colony from one area. Plum can be sown on the 12 × 12 m patch, and yew on either of the two larger patches. The planted 6 × 6 m patch starts with one established dog rose.
 
+Grass grows a flowering stem with a swollen leaf sheath around the developing head. The green head gradually emerges and opens, then changes color as its seeds ripen. Warmth, moisture, and light affect how quickly each shoot progresses. [USDA grass seed growth stages](https://www.rma.usda.gov/sites/default/files/handbooks/2021-25035-Grass-Seed.pdf#page=38)
+
 ## Camera controls
 
 **Orbit** gives an outside perspective view. Drag to orbit, scroll to move the camera closer or farther away, and click a plant to inspect it. **Soil** shows the subsurface map.
@@ -13,6 +15,8 @@ Choose **Walk** for an eye-level view. Use **WASD**, the arrow keys, or the on-s
 ## Plum, moss, and yew
 
 Choose **Species → European plum → Inspect** to see the tree's organs, including individual leaves, flowers, live and fallen fruit, branches, and branching roots. The plum is based on the self-fertile ‘Victoria’ cultivar. Winter chilling and subsequent warmth open the buds. A single tree can set fruit, and visiting bees increase the chance of pollination. Fallen ripe plums leave one pit each, and some pits are carried farther by passing wildlife. Seedlings inherit varied traits within this simplified self-fertile plum model. [RHS cultivar profile](https://www.rhs.org.uk/plants/86954/prunus-domestica-victoria-d/details) · [European plum pollination field study](https://research.wur.nl/en/publications/flowering-and-pollination-studies-with-european-plum-prunus-domes/)
+
+Woody seeds can germinate near living adults after enough chilling and warm, moist days. Seedlings start as small stems with a few leaves and can remain small, establish, or die. Their chances depend on light, soil moisture and nutrients, frost, and competition from nearby roots and seedlings. The rates are approximate. [Temperate forest study on light and density-dependent seedling mortality](https://onlinelibrary.wiley.com/doi/10.1111/jvs.12992)
 
 The lower trunk has separate bark cells for moisture and moss cover. Rain wets each cell, and low bark also picks up moisture from the soil. Light, temperature, and airflow control drying, so south-facing bark usually dries faster in this northern-hemisphere model. Click **View trunk** for a close-up, then use the compass and the inspector's four readings to compare sides. The model represents one kind of moss. Real distributions also depend on bark chemistry, slope, and species. [Latvian field study](https://eeb.lu.lv/EEB/2006/Mezaka.shtml)
 

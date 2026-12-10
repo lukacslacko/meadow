@@ -1,6 +1,6 @@
 use super::{
     mature_height, unit, Genome, PatchSize, Plant, Rng, Soil, AIRBORNE, DORMANT, DRY, FLOWERING,
-    GROWING, SEED, SEEDING, SEEDLING,
+    GROWING, HEADING, SEED, SEEDING, SEEDLING,
 };
 
 pub(super) const REGION_ROWS: usize = 2;
@@ -221,8 +221,13 @@ impl Region {
                             && self.rng.next()
                                 < supply * flowering_light * if p.kind == 0 { 0.025 } else { 0.078 }
                         {
-                            p.change(FLOWERING);
+                            p.change(if p.kind == 0 { HEADING } else { FLOWERING });
                             p.pollinated = false;
+                        }
+                    } else if p.stage == HEADING {
+                        p.development += warmth * water * light * (0.43 + 0.57 * p.health);
+                        if p.heading_progress() >= 1.0 {
+                            p.change(FLOWERING);
                         }
                     } else if p.stage == FLOWERING {
                         p.development += warmth * (0.32 + 0.68 * water);
@@ -249,8 +254,7 @@ impl Region {
                         }
                     }
                     if p.kind == 0
-                        && p.stage >= GROWING
-                        && p.stage <= SEEDING
+                        && matches!(p.stage, GROWING | HEADING | FLOWERING | SEEDING)
                         && p.health > 0.68
                         && crowd < 7
                     {

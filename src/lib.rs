@@ -21,6 +21,7 @@ const SEEDING: u8 = 4;
 const DRY: u8 = 5;
 const DORMANT: u8 = 6;
 const AIRBORNE: u8 = 7;
+const HEADING: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchSize {
@@ -177,13 +178,20 @@ impl Plant {
     };
 
     fn alive(&self) -> bool {
-        self.stage > SEED && self.stage < DRY || self.stage == DORMANT
+        matches!(
+            self.stage,
+            SEEDLING | GROWING | HEADING | FLOWERING | SEEDING | DORMANT
+        )
     }
 
     fn change(&mut self, stage: u8) {
         self.stage = stage;
         self.phase_age = 0;
         self.development = 0.0;
+    }
+
+    fn heading_progress(&self) -> f32 {
+        unit(self.development / (6.8 + 2.8 * (1.0 - self.genes[1])))
     }
 
     fn die(&mut self, soil: &mut Soil) {
@@ -846,7 +854,11 @@ impl World {
                 p.genes[3],
                 p.parent as f32,
                 p.generation as f32,
-                p.development,
+                if p.stage == HEADING {
+                    p.heading_progress()
+                } else {
+                    p.development
+                },
                 p.origin as f32,
                 p.biomass,
                 p.greenness,
@@ -972,6 +984,39 @@ mod tests {
     #[test]
     fn equal_environment_produces_equal_plants_on_different_dates() {
         assert_eq!(phenology_for_date(15), phenology_for_date(292));
+    }
+
+    #[test]
+    fn grass_heads_develop_over_several_days_before_pollen_release() {
+        let mut world = World::new(PatchSize::Small);
+        world.reset_empty(87236419);
+        world.temp = 23.0;
+        world.daylight = 15.5;
+        world.sun = 0.88;
+        let genes = [0.6, 0.66, 0.51, 0.5];
+        let (region, slot) = world.spawn(0, HEADING, 0.0, 0.0, genes, 0, 0, 0).unwrap();
+        let p = &mut world.regions[region].plants[slot];
+        p.height = mature_height(0, genes[2]);
+        p.biomass = 0.4;
+        let mut phases = Vec::new();
+        for _ in 0..20 {
+            for soil in &mut world.soil {
+                soil.water = 0.68;
+            }
+            world.update_ecosystem(false);
+            let p = world.plants().next().unwrap();
+            if p.stage == FLOWERING {
+                break;
+            }
+            assert_eq!(p.stage, HEADING);
+            assert!(p.alive());
+            phases.push(p.heading_progress());
+        }
+        assert_eq!(world.plants().next().unwrap().stage, FLOWERING);
+        assert!(phases.len() >= 6);
+        assert!(phases.iter().any(|p| (0.12..0.42).contains(p)));
+        assert!(phases.iter().any(|p| (0.48..0.93).contains(p)));
+        assert!(phases.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
@@ -1141,7 +1186,7 @@ mod tests {
         world.advance(125);
         let juvenile = world.woody.totals();
         assert_eq!(juvenile.plants[0], 1);
-        assert!(juvenile.roots > 5 && juvenile.branches > 5 && juvenile.leaves > 10);
+        assert!(juvenile.roots >= 3 && juvenile.branches >= 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

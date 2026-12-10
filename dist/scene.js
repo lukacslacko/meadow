@@ -1,8 +1,8 @@
 import * as T from './vendor/three.module.min.js';
-import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=11';
-import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=11';
-import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=11';
-import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=11';
+import { PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=12';
+import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=12';
+import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=12';
+import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=12';
 
 const SIZE = 2.4;
 const HALF = SIZE / 2;
@@ -388,9 +388,9 @@ function cloverHead() {
   return complete(dest);
 }
 
-function seedStem(spikelets = 15) {
+function seedHead(spikelets = 15) {
   const dest = { p: [], c: [] };
-  append(dest, new T.CylinderGeometry(0.004, 0.009, 1, 5), new T.Color('#b8ac6a'), pose(0, 0.5, 0));
+  append(dest, new T.CylinderGeometry(.003, .006, .39, 5), new T.Color('#d0c385'), pose(0, .195, 0));
   const seed = new T.SphereGeometry(1, 5, 4);
   const rng = randomSource(72345);
   for (let i = 0; i < spikelets; i++) {
@@ -398,7 +398,7 @@ function seedStem(spikelets = 15) {
     const r = (1 - h) * 0.083 + 0.018;
     const a = i * 2.4;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    const y = 0.69 + h * 0.38;
+    const y = h * 0.38;
     append(dest, new T.CylinderGeometry(0.002, 0.003, r * 1.14, 3), new T.Color('#a79457'),
       pose(x * 0.53, y - 0.026, z * 0.53, 1, 1, 1, -0.90 * Math.sin(a), 0, -0.90 * Math.cos(a)));
     append(dest, seed, new T.Color(rng() > .4 ? '#c2a566' : '#9d8147'),
@@ -629,14 +629,23 @@ export class MeadowScene {
     this.windy = foliageMaterial(true);
     const botanical = foliageMaterial();
     this.grassGeometries = [7, 4].map(segments => Array.from({ length: 4 }, (_, i) => grassGeo(i, segments)));
-    this.stalkGeometries = [seedStem(), seedStem(7)];
+    this.headGeometries = [seedHead(), seedHead(7)];
     this.grass = this.grassGeometries[0].map(geo => instanced(this.vegetation, geo, this.windy, MAX_PLANTS));
-    this.grassSeed = instanced(this.vegetation, this.stalkGeometries[0], botanical, MAX_PLANTS);
+    this.grassSeed = instanced(this.vegetation, this.headGeometries[0], botanical, MAX_PLANTS);
+    const culm = new T.CylinderGeometry(.004, .009, 1, 5);
+    culm.translate(0, .5, 0);
+    const sheath = new T.LatheGeometry([
+      new T.Vector2(.004, -.19), new T.Vector2(.025, -.13), new T.Vector2(.029, -.055),
+      new T.Vector2(.012, .022), new T.Vector2(.006, .038),
+    ], 6);
+    const grassStems = new T.MeshStandardMaterial({ roughness: .82 });
+    this.grassCulm = instanced(this.vegetation, culm, grassStems, MAX_PLANTS);
+    this.grassSheath = instanced(this.vegetation, sheath, grassStems, MAX_PLANTS);
     this.stems = [leafyStem(1), leafyStem(2)].map(geo => instanced(this.vegetation, geo, botanical, MAX_PLANTS));
     this.heads = [daisyHead(), cloverHead()].map(geo => instanced(this.vegetation, geo, botanical, MAX_PLANTS));
     this.buds = instanced(this.vegetation, new T.IcosahedronGeometry(1, 1),
       new T.MeshStandardMaterial({ color: '#d4bd8c', roughness: 0.89 }), MAX_PLANTS);
-    this.plantMeshes = [...this.grass, this.grassSeed, ...this.stems, ...this.heads, this.buds];
+    this.plantMeshes = [...this.grass, this.grassCulm, this.grassSheath, this.grassSeed, ...this.stems, ...this.heads, this.buds];
     this.air = instanced(this.surface, new T.IcosahedronGeometry(1, 0),
       new T.MeshStandardMaterial({ color: '#e5bd68', roughness: 0.73 }), 260, false);
 
@@ -852,7 +861,7 @@ export class MeadowScene {
     if (this.detail !== detail) {
       this.detail = detail;
       this.grass.forEach((mesh, i) => { mesh.geometry = this.grassGeometries[detail][i]; });
-      this.grassSeed.geometry = this.stalkGeometries[detail];
+      this.grassSeed.geometry = this.headGeometries[detail];
       this.renderer.shadowMap.needsUpdate = true;
     }
   }
@@ -1189,11 +1198,15 @@ export class MeadowScene {
 
   focusShrub(id, trunk = false) {
     let crown = null;
+    let seedling = false;
     let height = 0;
     const d = this.shrubs;
     for (let i = 0; i < d.length; i += SHRUB_STRIDE) {
       if (d[i] !== id || d[i + 1] >= ROSE_PART.leafLitter) continue;
-      if (d[i + 1] === ROSE_PART.crown) crown = [d[i + 2], d[i + 4]];
+      if (d[i + 1] === ROSE_PART.crown) {
+        crown = [d[i + 2], d[i + 4]];
+        seedling = d[i + 8] === WOODY_SEEDLING;
+      }
       height = Math.max(height, d[i + 3], d[i + 6]);
     }
     if (!crown) return;
@@ -1202,7 +1215,7 @@ export class MeadowScene {
       this.angle = Math.PI + .22;
     }
     this.center.set(crown[0], this.heightAt(...crown) + (trunk ? .62 : .48 * height), crown[1]);
-    this.zoom = this.scale * (trunk ? 2.32 : Math.min(1.68, 2.39 / Math.max(height, 1.0)));
+    this.zoom = this.scale * (seedling ? 4.4 : trunk ? 2.32 : Math.min(1.68, 2.39 / Math.max(height, 1.0)));
     this.updateCamera();
   }
 
@@ -1247,6 +1260,9 @@ export class MeadowScene {
     const newAir = new Set();
     const color = new T.Color();
     const tint = new T.Color();
+    const greenStem = new T.Color('#94ab68');
+    const ripeningStem = new T.Color('#c1ad6b');
+    const greenHead = new T.Color('#8eaf57');
     for (let a = 0; a < plants.length; a += STRIDE) {
       const x = plants[a], z = plants[a + 1];
       const h = plants[a + 2];
@@ -1274,9 +1290,30 @@ export class MeadowScene {
         const mesh = this.grass[id % 4];
         const s = h * (0.62 + look * .40);
         this.put(mesh, color, pose(x, y, z, s, h, s, 0, r, 0));
-        if (kind === 0 && (stage === 3 || stage === 4)) {
-          const height = h * (1.31 + look * 0.53);
-          this.put(this.grassSeed, null, pose(x, y, z, height, height, height, (look - .5) * .14, r, (look - .5) * .21));
+        if (kind === 0 && (stage === PLANT_HEADING || stage === 3 || stage === 4)) {
+          const heading = stage === PLANT_HEADING ? plants[a + 14] : 1;
+          const ripe = stage === 4 ? Math.min(1, .12 + plants[a + 14] / 10) : 0;
+          const headSize = h * (1.20 + look * .30);
+          const stalkHeight = headSize * T.MathUtils.lerp(.55, .90, heading);
+          const bend = (look - .5) * .126;
+          const lean = (look - .5) * .146;
+          color.copy(greenStem).lerp(ripeningStem, ripe).multiplyScalar(.86 + look * .21);
+          const stalk = pose(x, y, z, headSize, stalkHeight, headSize, bend, r, lean);
+          this.put(this.grassCulm, color, stalk);
+          const tipX = x + stalk.elements[4], tipY = y + stalk.elements[5], tipZ = z + stalk.elements[6];
+          const emerged = T.MathUtils.smoothstep(heading, .42, 1);
+          const boot = T.MathUtils.smoothstep(heading, .06, .46) * (1 - emerged);
+          if (boot > .02) {
+            const width = headSize * (.30 + .68 * boot);
+            this.put(this.grassSheath, color, pose(tipX, tipY, tipZ,
+              width, headSize * (.48 + .52 * boot), width, bend, r, lean));
+          }
+          if (emerged > .005) {
+            const spread = headSize * (.30 + .70 * emerged);
+            color.copy(greenHead).lerp(white, .30 + .70 * ripe);
+            this.put(this.grassSeed, color, pose(tipX, tipY, tipZ,
+              spread, headSize * emerged, spread, bend, r, lean));
+          }
         }
         continue;
       }
@@ -1369,7 +1406,7 @@ export class MeadowScene {
           return [px, root ? height + .010 + .008 * (-py) : height + py, pz];
         };
         if (root) color.copy(rootTip).lerp(deepRoot, T.MathUtils.clamp(-y * 1.32 + (1 - state) * .64, 0, .94));
-        else if (species === 4 && d[i + 12] === 0) {
+        else if (species === 4 && d[i + 12] === 0 && size > .025) {
           color.setScalar(.74 + state * .26);
           this.put(meshes.trunk, color, axisPose(at(0), at(1), size));
           continue;
