@@ -28,9 +28,11 @@ Decay responds to local soil moisture, temperature, and decomposer activity. Lea
 
 ## Fallen wood
 
-Fallen trunks and branches rest on the terrain and on wood that landed earlier. Crossed logs can stack with one log resting above the other. As their support shrinks or disappears, pieces settle and tilt again. The simulation resolves resting contacts on landing, when a support disappears, and every 14 simulated days. The same poses are used during playback and after a time jump.
+Brittle canes and slender branches can split into two or three pieces on impact. Small pieces can roll or shift sideways into a lower resting position. Large pieces rest on the terrain and against older wood. The simulation recalculates support at landing, when a support disappears, and at least every 14 simulated days. Playback and time jumps use the same resting poses.
 
-The contact model uses tapered segments. Fall animation follows the simulated landing pose, and settled pieces keep their horizontal heading while pitch and height change.
+Rain, local soil moisture, shade, and contact with the ground affect decay. Bark weathers and peels, rotten wood loses strength, and larger pieces can develop cavities, flatten, and break again. Fragments retain their remaining biomass and eventually return it to local soil litter. The visible stages are loosely based on field descriptions of coarse woody debris. [Forest Service downed wood field guide](https://research.fs.usda.gov/sites/default/files/2024-09/wo-v9-4_sep2024_fg_nfi_natl.pdf#page=192)
+
+Moss grows on moist wood. Fungal colonization helps break wood down, and the simulation draws shelf fungi and short-lived gilled mushrooms when their growth conditions are met. These are simplified groups informed by studies of European deadwood. Click a larger piece of fallen wood to see how much bark and strength it retains and how much moss and fungus has colonized it. [European deadwood fungi and bryophytes study](https://doi.org/10.1016/j.biocon.2006.02.004) · [Fungal succession on fallen beech](https://repository.naturalis.nl/pub/531930)
 
 ## macOS app
 

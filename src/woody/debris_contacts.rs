@@ -8,6 +8,7 @@ const CELLS_PER_BUCKET: usize = 4;
 pub(super) struct WoodLine {
     pub ends: [Point; 2],
     pub radius: f32,
+    pub depth: f32,
 }
 
 impl WoodLine {
@@ -34,6 +35,10 @@ impl WoodLine {
     fn radius_at(self, t: f32) -> f32 {
         self.radius * lerp(1.0, TIP_RADIUS, t)
     }
+
+    fn depth_at(self, t: f32) -> f32 {
+        self.depth * lerp(1.0, TIP_RADIUS, t)
+    }
 }
 
 pub(super) struct WoodContacts {
@@ -42,6 +47,7 @@ pub(super) struct WoodContacts {
     seen: Vec<usize>,
     constraints: Vec<Support>,
     hull: Vec<Support>,
+    stamp: usize,
     side: usize,
     half: f32,
 }
@@ -59,6 +65,7 @@ impl WoodContacts {
         seen: Vec::new(),
         constraints: Vec::new(),
         hull: Vec::new(),
+        stamp: 0,
         side: 0,
         half: 0.0,
     };
@@ -75,6 +82,12 @@ impl WoodContacts {
     }
 
     pub fn place(&mut self, line: WoodLine) -> [Point; 2] {
+        let ends = self.rest(line);
+        self.register(WoodLine { ends, ..line });
+        ends
+    }
+
+    pub fn rest(&mut self, line: WoodLine) -> [Point; 2] {
         let [a, b] = line.ends;
         let length = (b.x - a.x).hypot(b.z - a.z);
         let samples = ((length / 0.12).ceil() as usize).max(2);
@@ -84,19 +97,23 @@ impl WoodContacts {
             let p = line.at(t);
             self.constraints.push(Support {
                 t,
-                height: ground_height(p, self.half) + line.radius_at(t) + CONTACT_GAP,
+                height: ground_height(p, self.half) + line.depth_at(t) + CONTACT_GAP,
             });
         }
 
         let bounds = self.buckets_for(line);
-        let placed = self.placed.len();
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.seen.fill(usize::MAX);
+        }
+        let stamp = self.stamp;
         for row in bounds[2]..=bounds[3] {
             for col in bounds[0]..=bounds[1] {
                 for &index in &self.buckets[row * self.side + col] {
-                    if self.seen[index] == placed {
+                    if self.seen[index] == stamp {
                         continue;
                     }
-                    self.seen[index] = placed;
+                    self.seen[index] = stamp;
                     support_from_wood(
                         &mut self.constraints,
                         line,
@@ -109,15 +126,19 @@ impl WoodContacts {
         }
 
         let [left, right] = rest_heights(&mut self.constraints, &mut self.hull);
-        let ends = [Point::new(a.x, left, a.z), Point::new(b.x, right, b.z)];
-        self.placed.push(WoodLine { ends, ..line });
+        [Point::new(a.x, left, a.z), Point::new(b.x, right, b.z)]
+    }
+
+    pub fn register(&mut self, line: WoodLine) {
+        let bounds = self.buckets_for(line);
+        let placed = self.placed.len();
+        self.placed.push(line);
         self.seen.push(usize::MAX);
         for row in bounds[2]..=bounds[3] {
             for col in bounds[0]..=bounds[1] {
                 self.buckets[row * self.side + col].push(placed);
             }
         }
-        ends
     }
 
     fn buckets_for(&self, line: WoodLine) -> [usize; 4] {
@@ -158,11 +179,12 @@ fn support_from_wood(
         let radius = line.radius_at(t) + lower.radius_at(u) + CONTACT_GAP;
         let dx = p.x - q.x;
         let dz = p.z - q.z;
-        let rise_squared = radius * radius - dx * dx - dz * dz;
-        if rise_squared > 0.0 {
+        let contact = 1.0 - (dx * dx + dz * dz) / (radius * radius);
+        if contact > 0.0 {
+            let thickness = line.depth_at(t) + lower.depth_at(u) + CONTACT_GAP;
             constraints.push(Support {
                 t,
-                height: q.y + rise_squared.sqrt(),
+                height: q.y + thickness * contact.sqrt(),
             });
         }
     };
@@ -246,6 +268,7 @@ mod tests {
         WoodLine {
             ends: [Point::new(a.0, 0.0, a.1), Point::new(b.0, 0.0, b.1)],
             radius,
+            depth: radius,
         }
     }
 
@@ -257,8 +280,13 @@ mod tests {
         let settle = |contacts: &mut WoodContacts, radius| {
             contacts.begin(PatchSize::Large);
             let below = WoodLine {
-                ends: contacts.place(WoodLine { radius, ..lower }),
+                ends: contacts.place(WoodLine {
+                    radius,
+                    depth: radius,
+                    ..lower
+                }),
                 radius,
+                depth: radius,
             };
             let above = WoodLine {
                 ends: contacts.place(upper),

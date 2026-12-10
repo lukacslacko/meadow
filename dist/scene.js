@@ -1,7 +1,8 @@
 import * as T from './vendor/three.module.min.js';
-import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE } from './model-layout.js?v=9';
-import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=9';
-import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=9';
+import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=11';
+import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=11';
+import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=11';
+import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=11';
 
 const SIZE = 2.4;
 const HALF = SIZE / 2;
@@ -32,6 +33,10 @@ const angles = new T.Euler();
 const dimensions = new T.Vector3();
 const up = new T.Vector3(0, 1, 0);
 const axisVector = new T.Vector3();
+const woodCross = new T.Vector3();
+const woodUp = new T.Vector3();
+const woodNormal = new T.Vector3();
+const outwards = new T.Vector3(0, 0, 1);
 
 function randomSource(seed) {
   return () => {
@@ -273,6 +278,20 @@ function axisPose(a, b, radius, lengthScale = 1.02) {
   const length = Math.max(.001, axisVector.length());
   return transform.compose(translation.set((a[0] + b[0]) * .5, (a[1] + b[1]) * .5, (a[2] + b[2]) * .5),
     orientation.setFromUnitVectors(up, axisVector.divideScalar(length)), dimensions.set(radius, length * lengthScale, radius));
+}
+
+function woodPose(a, b, radius, depth) {
+  axisVector.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  const length = axisVector.length();
+  if (length < .001) axisVector.set(0, 1, 0);
+  else axisVector.divideScalar(length);
+  woodCross.crossVectors(axisVector, up);
+  if (woodCross.lengthSq() < .000001) woodCross.set(1, 0, 0);
+  else woodCross.normalize();
+  woodUp.crossVectors(woodCross, axisVector).normalize();
+  return transform.makeBasis(woodCross, axisVector, woodUp)
+    .scale(dimensions.set(radius, Math.max(.001, length), depth))
+    .setPosition((a[0] + b[0]) * .5, (a[1] + b[1]) * .5, (a[2] + b[2]) * .5);
 }
 
 function leafyStem(kind) {
@@ -658,17 +677,25 @@ export class MeadowScene {
 
     const dryLeaves = new T.MeshStandardMaterial({ vertexColors: true, roughness: .96, side: T.DoubleSide });
     const litterLeaf = roseLeaf(true);
-    const fallenWood = new T.CylinderGeometry(.68, 1, 1, 10);
+    const woodMaterial = new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide, roughness: .94 });
+    const fallenWood = Array.from({ length: 4 }, (_, stage) => fallenWoodGeometry(stage, randomSource(7601 + 1287 * stage)));
+    const makeWood = counts => Object.fromEntries(fallenWood.map((geo, stage) =>
+      [`wood${stage}`, instanced(this.surface, geo, woodMaterial, counts[stage])]));
+    this.deadwoodLife = {
+      moss: instanced(this.surface, this.roseMeshes.moss.geometry, this.roseMeshes.moss.material, 12000, false),
+      brackets: instanced(this.surface, bracketGeometry(), woodMaterial, 3000),
+      caps: instanced(this.surface, littleMushroomGeometry(), woodMaterial, 3500),
+    };
     this.groundDebris = {
       leaf: instanced(this.surface, litterLeaf, dryLeaves, 10000, false),
-      wood: instanced(this.surface, fallenWood, hardwood, 6000),
+      ...makeWood([8500, 8500, 4500, 4500]),
       broadleaf: instanced(this.surface, broadleaf, bareLeaf, 26000, false),
       needle: instanced(this.surface, needle, bareLeaf, 18000, false),
       fruit: instanced(this.surface, plums, fruitSkin, 1800, false),
     };
     this.fallingDebris = {
       leaf: instanced(this.surface, litterLeaf, dryLeaves, 2300, false),
-      wood: instanced(this.surface, fallenWood, hardwood, 1600),
+      ...makeWood([2000, 1400, 160, 160]),
       broadleaf: instanced(this.surface, broadleaf, bareLeaf, 10000, false),
       needle: instanced(this.surface, needle, bareLeaf, 6000, false),
       fruit: instanced(this.surface, plums, fruitSkin, 800, false),
@@ -1073,6 +1100,11 @@ export class MeadowScene {
       if (hit) this.onPick({ x: hit.point.x, z: hit.point.z, soilIndex: this.soilCell(hit.point.x, hit.point.z) });
       return;
     }
+    const wood = this.pickWood(hit?.distance ?? Infinity);
+    if (wood !== null) {
+      this.onPick({ woodId: wood });
+      return;
+    }
     const d = this.data;
     let nearest = null;
     let rose = null;
@@ -1102,6 +1134,29 @@ export class MeadowScene {
     }
     if (rose !== null) this.onPick({ shrubId: rose });
     else if (nearest !== null) this.onPick({ id: nearest });
+  }
+
+  pickWood(limit) {
+    const data = this.shrubs;
+    const start = new T.Vector3(), end = new T.Vector3(), contact = new T.Vector3();
+    let nearest = null;
+    let depth = limit;
+    const now = performance.now() / 1000;
+    for (let i = 0; i < data.length; i += SHRUB_STRIDE) {
+      if (data[i + 1] !== ROSE_PART.woodLitter || data[i + 8] < .015
+        || now - (this.debrisStarts.get(data[i + 13]) ?? -Infinity) < 1.25) continue;
+      const radius = data[i + 8] * Math.sqrt(data[i + 10]) + .008;
+      start.fromArray(data, i + 14);
+      end.fromArray(data, i + 17);
+      const gap = this.ray.ray.distanceSqToSegment(start, end, contact);
+      if (gap > radius * radius) continue;
+      const distance = contact.distanceTo(this.ray.ray.origin);
+      if (distance > .02 && distance < depth) {
+        depth = distance;
+        nearest = data[i + 13];
+      }
+    }
+    return nearest;
   }
 
   selectPlant(id) {
@@ -1250,7 +1305,8 @@ export class MeadowScene {
 
   drawShrubs(time, elapsed) {
     const meshes = this.roseMeshes;
-    for (const mesh of [...Object.values(meshes), ...Object.values(this.groundDebris)]) mesh.count = 0;
+    const batches = [...Object.values(meshes), ...Object.values(this.groundDebris), ...Object.values(this.deadwoodLife)];
+    for (const mesh of batches) mesh.count = 0;
     const drops = new Map();
     this.fallingPieces = [];
     const d = this.shrubs;
@@ -1352,7 +1408,7 @@ export class MeadowScene {
     }
     this.debrisStarts = drops;
     this.drawFallingDebris(time);
-    for (const mesh of [...Object.values(meshes), ...Object.values(this.groundDebris)]) this.uploadInstances(mesh);
+    for (const mesh of batches) this.uploadInstances(mesh);
   }
 
   drawMoss(d, i, color) {
@@ -1413,9 +1469,86 @@ export class MeadowScene {
       return;
     }
 
-    const [a, b] = this.woodFallAxis(d, i, progress, size);
-    color.set('#ad8462').multiplyScalar(.60 + .40 * mass + .12 * variation);
-    this.put(meshes.wood, color, axisPose(a, b, size, 1));
+    const strength = d[i + WOOD_FIELDS.strength], bark = d[i + WOOD_FIELDS.bark];
+    const isLog = d[i + 8] > .052;
+    const stage = strength < .25 ? (isLog && strength > .14 ? 2 : 3)
+      : strength < .62 && isLog ? 2 : bark < .74 ? 1 : 0;
+    const radius = size * (1 + .20 * (1 - strength));
+    const depth = size * (.37 + .63 * strength);
+    const [a, b] = this.woodFallAxis(d, i, progress, depth);
+    const tint = (species === 4 ? 1.01 : .91) * (.83 + .28 * variation)
+      * (1.06 - .24 * d[i + WOOD_FIELDS.moisture]);
+    color.setRGB(tint, tint * (species === 5 ? .88 : .99), tint * (species === 5 ? .8 : .96));
+    this.put(meshes[`wood${stage}`], color, woodPose(a, b, radius, depth));
+    if (progress === 1 && meshes === this.groundDebris) this.coverDeadwood(i, a, b, radius, depth, color);
+  }
+
+  coverDeadwood(i, a, b, radius, depth, color) {
+    const d = this.shrubs;
+    const initialRadius = d[i + 8];
+    if (initialRadius < .009) return;
+    const seed = d[i + 13] * 1031;
+    const moss = d[i + WOOD_FIELDS.moss], moisture = d[i + WOOD_FIELDS.moisture];
+    const brackets = d[i + WOOD_FIELDS.brackets], caps = d[i + WOOD_FIELDS.caps];
+    if (moss < .08 && brackets < .18 && caps < .10) return;
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const at = (along, angle, offset) => {
+      const taper = 1 - .32 * along;
+      const side = Math.cos(angle) * radius * taper;
+      const crest = Math.sin(angle) * depth * taper;
+      woodNormal.copy(woodCross).multiplyScalar(Math.cos(angle))
+        .addScaledVector(woodUp, Math.sin(angle)).normalize();
+      return [
+        T.MathUtils.lerp(a[0], b[0], along) + woodCross.x * side + woodUp.x * crest + woodNormal.x * offset,
+        T.MathUtils.lerp(a[1], b[1], along) + woodCross.y * side + woodUp.y * crest + woodNormal.y * offset,
+        T.MathUtils.lerp(a[2], b[2], along) + woodCross.z * side + woodUp.z * crest + woodNormal.z * offset,
+      ];
+    };
+
+    if (moss >= .08) {
+      const tufts = Math.min(130, Math.round(moss * length * (16 + initialRadius * 190)));
+      for (let n = 0; n < tufts; n++) {
+        const h = seed + 19 * n;
+        const along = .045 + .91 * hash(h + 130);
+        const angle = .12 + 2.90 * hash(h + 31);
+        const p = at(along, angle, .002);
+        const spread = Math.min(.078, .014 + initialRadius * .40) * (.65 + .69 * hash(h + 5));
+        color.setRGB(.54 - moisture * .20, .72 - moisture * .18, .30 - moisture * .13)
+          .multiplyScalar(.70 + .58 * hash(h + 85));
+        transform.compose(translation.set(...p), orientation.setFromUnitVectors(outwards, woodNormal),
+          dimensions.set(spread * 1.3, spread, spread * .62));
+        this.put(this.deadwoodLife.moss, color, transform);
+      }
+    }
+
+    if (brackets >= .18 && initialRadius > .017 && hash(seed + 740) < .70) {
+      const stack = Math.min(9, Math.ceil(brackets * Math.max(2.8, length * 7.5)));
+      const side = hash(seed + 81) > .5 ? .09 : Math.PI - .09;
+      const colony = .19 + .59 * hash(seed + 127);
+      for (let n = 0; n < stack; n++) {
+        const h = seed + 357 + 39 * n;
+        const along = T.MathUtils.clamp(colony + (hash(h + 119) - .5) * .77, .05, .96);
+        const p = at(along, side + (hash(h) - .5) * .65, -.003);
+        const size = (.020 + initialRadius * .67) * (.52 + brackets * .58) * (.52 + .72 * hash(h + 7));
+        color.setScalar(.78 + .42 * hash(h + 3));
+        this.put(this.deadwoodLife.brackets, color, pose(...p, size, size, size,
+          .12 * (hash(h + 5) - .5), Math.atan2(woodNormal.x, woodNormal.z)));
+      }
+    }
+
+    if (caps >= .10 && initialRadius > .017 && hash(seed + 531) < .74) {
+      const count = Math.min(9, 1 + Math.floor(caps * 17));
+      const group = .14 + .72 * hash(seed + 60);
+      for (let n = 0; n < count; n++) {
+        const h = seed + 637 + 53 * n;
+        const along = T.MathUtils.clamp(group + (hash(h + 91) - .5) * .33, .034, .967);
+        const p = at(along, .53 + 2.13 * hash(h + 33), -.002);
+        const size = (.031 + initialRadius * .23) * (.66 + caps * .90) * (.58 + .82 * hash(h + 29));
+        color.setScalar(.76 + .45 * hash(h + 17));
+        this.put(this.deadwoodLife.caps, color, pose(...p, size, size * 1.23, size,
+          (hash(h + 16) - .5) * .54, hash(h + 3) * 6.283, (hash(h + 13) - .5) * .45));
+      }
+    }
   }
 
   woodFallAxis(data, i, progress, radius) {

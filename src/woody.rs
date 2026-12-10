@@ -4,10 +4,11 @@ mod architecture;
 mod debris;
 mod debris_contacts;
 mod moss;
+mod wood_decay;
 use debris::{decay_activity, wood_mass, wood_rate, Litter};
 use moss::BarkMoss;
 
-pub const STRIDE: usize = 21;
+pub const STRIDE: usize = 28;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -378,7 +379,7 @@ impl WoodyPlants {
         climate: Climate,
     ) -> WoodyEvents {
         let mut events = WoodyEvents::default();
-        self.litter.advance(soil, climate.temperature);
+        self.litter.advance(patch, soil, &climate);
         for rose in &mut self.plants {
             if let Some(moss) = &mut rose.moss {
                 moss.advance(
@@ -636,6 +637,7 @@ fn row(
     out.extend_from_slice(&details);
     out.extend_from_slice(&[0.0; 6]);
     out.push(species as u8 as f32 + 3.0);
+    out.extend_from_slice(&[0.0; 7]);
 }
 
 impl WoodyPlant {

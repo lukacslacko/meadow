@@ -1,6 +1,6 @@
-import { MeadowScene } from './scene.js?v=10';
-import { NativeSimulation } from './native.js?v=9';
-import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE } from './model-layout.js?v=9';
+import { MeadowScene } from './scene.js?v=11';
+import { NativeSimulation } from './native.js?v=11';
+import { PLANT_STRIDE as STRIDE, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=11';
 
 const icons = {
   sprout: '<path d="M12 21c0-6 0-10 5-14M12 15c-1-5-4-7-8-7 0 5 3 7 8 7M12 12c1-6 4-8 9-8-1 5-4 8-9 8M8 21h8"/>',
@@ -73,6 +73,7 @@ let shrubs;
 let selected = null;
 let selectedShrub = null;
 let selectedSoil = null;
+let selectedWood = null;
 let placement = null;
 let toastTimer;
 let tab = 'environment';
@@ -227,6 +228,22 @@ function inspectSoil() {
   ].map(([name, value]) => `<div>${name}<strong>${percent(value)}</strong></div>`).join('')}</div>`;
 }
 
+function inspectWood() {
+  if (selectedWood === null || !shrubs) return;
+  for (let i = 0; i < shrubs.length; i += SHRUB_STRIDE) {
+    if (shrubs[i + 1] !== ROSE_PART.woodLitter || shrubs[i + 13] !== selectedWood) continue;
+    const wood = shrubs.subarray(i, i + SHRUB_STRIDE);
+    const length = Math.hypot(wood[17] - wood[14], wood[18] - wood[15], wood[19] - wood[16]);
+    const traits = [['Wood remaining', wood[10]], ['Bark', wood[WOOD_FIELDS.bark]], ['Strength', wood[WOOD_FIELDS.strength]],
+      ['Moisture', wood[WOOD_FIELDS.moisture]], ['Moss cover', wood[WOOD_FIELDS.moss]], ['Fungal colonization', wood[WOOD_FIELDS.fungi]]];
+    const species = kinds[wood[20]].name;
+    $('inspect').innerHTML = `<h2>Fallen wood</h2><p>${species} · ${length.toFixed(2)} m · ${fmt(wood[9])} days since fall</p>
+      <div class="inspect-grid">${traits.map(([name, value]) => `<div>${name}<strong>${percent(value)}</strong></div>`).join('')}</div>`;
+    return;
+  }
+  $('inspect').innerHTML = '<h2>Wood decomposed</h2><p>Click another piece of wood or a plant to inspect it.</p>';
+}
+
 function inspectShrub() {
   if (selectedShrub === null || !shrubs) return;
   let crown;
@@ -254,7 +271,7 @@ function inspectShrub() {
   const details = [['Height', `${height.toFixed(2)} m`], ['Branches', counts[ROSE_PART.branch]], ['Root branches', counts[ROSE_PART.root]],
     [kind === 5 ? 'Needles' : 'Leaves', counts[ROSE_PART.leaf]]];
   if (kind !== 5) details.push(['Flowers', counts[ROSE_PART.flower]], [kind === 4 ? 'Plums' : 'Hips', counts[ROSE_PART.hip]]);
-  details.push([kind === 5 ? 'Fallen needles' : 'Fallen leaves', counts[ROSE_PART.leafLitter]], ['Fallen branches', counts[ROSE_PART.woodLitter]]);
+  details.push([kind === 5 ? 'Fallen needles' : 'Fallen leaves', counts[ROSE_PART.leafLitter]], ['Fallen wood pieces', counts[ROSE_PART.woodLitter]]);
   if (kind === 3) details.push(['New canes', fmt(crown[13])]);
   if (kind === 4) details.push(['Fallen plums', counts[ROSE_PART.fruitLitter]]);
   if (crown[12] === 0) details.push(['Hydration', percent(crown[10])]);
@@ -287,30 +304,36 @@ function inspectFirst(kind) {
 }
 
 function clearInspection() {
-  selected = selectedSoil = selectedShrub = null;
+  selected = selectedSoil = selectedShrub = selectedWood = null;
   scene?.selectPlant(null);
-  $('inspect').innerHTML = '<h2>Inspect a plant</h2><p>Click a plant to see its age, growth stage and inherited traits.</p>';
+  $('inspect').innerHTML = '<h2>Inspect</h2><p>Click a plant or fallen wood.</p>';
 }
 
 function handlePick(point) {
   if (placement && point.x !== undefined) {
     worker.postMessage({ type: 'sow', ...placement, x: point.x, z: point.z });
     place(null);
+  } else if (point.woodId !== undefined) {
+    selected = selectedSoil = selectedShrub = null;
+    selectedWood = point.woodId;
+    scene.selectPlant(null);
+    showTab('species');
+    inspectWood();
   } else if (point.shrubId !== undefined) {
-    selected = selectedSoil = null;
+    selected = selectedSoil = selectedWood = null;
     selectedShrub = point.shrubId;
     scene.selectShrub(selectedShrub);
     showTab('species');
     inspectShrub();
   } else if (point.id !== undefined) {
     selected = point.id;
-    selectedSoil = selectedShrub = null;
+    selectedSoil = selectedShrub = selectedWood = null;
     scene.selectPlant(selected);
     showTab('species');
     inspectPlant();
   } else if (point.soilIndex !== undefined) {
     selectedSoil = point.soilIndex;
-    selected = selectedShrub = null;
+    selected = selectedShrub = selectedWood = null;
     scene.selectPlant(null);
     showTab('species');
     inspectSoil();
@@ -545,7 +568,7 @@ try {
     failure('The 3D renderer lost its connection. Reload the page to resume.');
   });
   const native = globalThis.webkit?.messageHandlers?.meadow;
-  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=9', { type: 'module' });
+  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=11', { type: 'module' });
   worker.onerror = error => failure(`The simulation worker stopped. ${error.message || 'Reload the page to resume.'}`);
   worker.onmessage = ({ data }) => {
     switch (data.type) {
@@ -578,6 +601,7 @@ try {
         inspectPlant();
         inspectSoil();
         inspectShrub();
+        inspectWood();
         break;
       case 'progress':
         reportProgress(data.days, data.target);
