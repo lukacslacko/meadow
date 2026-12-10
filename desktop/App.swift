@@ -19,6 +19,7 @@ final class Assets: NSObject, WKURLSchemeHandler {
         let files = [
             "index.html": "text/html", "style.css": "text/css",
             "app.js": "text/javascript", "scene.js": "text/javascript",
+            "snow.js": "text/javascript",
             "native.js": "text/javascript", "model-layout.js": "text/javascript",
             "rose-model.js": "text/javascript", "woody-model.js": "text/javascript", "deadwood-model.js": "text/javascript", "grain.png": "image/png",
             "vendor/three.core.min.js": "text/javascript", "vendor/three.module.min.js": "text/javascript",

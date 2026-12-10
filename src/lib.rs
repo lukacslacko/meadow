@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod desktop;
 mod ecosystem;
+mod snow;
 mod woody;
 
 use ecosystem::{Day, Region, REGION_ROWS};
@@ -11,7 +12,7 @@ use rayon::prelude::*;
 const CELL_SIZE: f32 = 0.12;
 const SMALL_CELL_COUNT: usize = 400;
 const TAU: f32 = core::f32::consts::TAU;
-const SUMMARY_SIZE: usize = 41;
+const SUMMARY_SIZE: usize = 43;
 
 const SEED: u8 = 0;
 const SEEDLING: u8 = 1;
@@ -215,6 +216,8 @@ struct Soil {
     shoots: u16,
     flowers: u16,
     canopy: f32,
+    snow: snow::Snowpack,
+    snow_exposure: f32,
 }
 
 impl Soil {
@@ -231,6 +234,8 @@ impl Soil {
         shoots: 0,
         flowers: 0,
         canopy: 0.0,
+        snow: snow::Snowpack::EMPTY,
+        snow_exposure: 1.0,
     };
 }
 
@@ -265,6 +270,7 @@ pub struct World {
     conditions: Conditions,
     day: u32,
     rain: f32,
+    snowfall: f32,
     sun: f32,
     daylight: f32,
     temp: f32,
@@ -300,6 +306,7 @@ impl World {
         conditions: Conditions::STANDARD,
         day: 156,
         rain: 0.0,
+        snowfall: 0.0,
         daylight: 15.6,
         temperature_anomaly: 0.0,
         sun: 0.81,
@@ -343,6 +350,7 @@ impl World {
         self.weather_rng = Rng::new(seed ^ 0x83d2_f491);
         self.day = 156;
         self.rain = 0.0;
+        self.snowfall = 0.0;
         self.wind = 0.25;
         self.wet_days = 0;
         self.bee_visits = 0;
@@ -361,12 +369,17 @@ impl World {
         self.temperature_anomaly = 0.0;
         self.sun = self.conditions.sunlight;
         self.daylight = daylight_hours(self.day);
-        for soil in &mut self.soil {
+        let grid = self.patch.grid();
+        let half = self.patch.half_width();
+        for (i, soil) in self.soil.iter_mut().enumerate() {
             *soil = Soil::BASE;
             soil.litter = litter;
             soil.water += (self.rng.next() - 0.5) * 0.21;
             soil.nitrogen += (self.rng.next() - 0.5) * 0.31;
             soil.worms *= 0.2 + self.rng.next() * 1.6;
+            let x = (i % grid) as f32 * CELL_SIZE + 0.5 * CELL_SIZE - half;
+            let z = (i / grid) as f32 * CELL_SIZE + 0.5 * CELL_SIZE - half;
+            soil.snow_exposure = snow::solar_exposure(x, z, half, seed);
         }
     }
 
@@ -589,28 +602,29 @@ impl World {
         let roll = self.weather_rng.next();
         let chance = self.conditions.rainfall * (0.40 + 0.07 * sine(phase * TAU * 2.0));
         let recurrence = if self.wet_days > 0 { 0.12 } else { 0.0 };
-        self.rain = if roll < chance + recurrence * self.conditions.rainfall {
+        let precipitation = if roll < chance + recurrence * self.conditions.rainfall {
             (1.0 + self.weather_rng.next() * 13.0) * self.conditions.rainfall / 0.62
         } else {
             0.0
         };
-        self.wet_days = if self.rain > 0.0 {
+        self.wet_days = if precipitation > 0.0 {
             self.wet_days.saturating_add(1)
         } else {
             0
         };
         self.sun = self.conditions.sunlight
             * (self.daylight / 15.8)
-            * if self.rain > 0.0 {
+            * if precipitation > 0.0 {
                 0.51
             } else {
                 0.85 + self.weather_rng.next() * 0.15
             };
         self.temperature_anomaly =
             self.temperature_anomaly * 0.66 + (self.weather_rng.next() - 0.5) * 6.0;
-        self.temp =
-            self.conditions.temperature + 11.5 * warm + self.temperature_anomaly - self.rain * 0.12;
-        self.wind = unit(0.08 + self.weather_rng.next() * 0.65 + self.rain * 0.011);
+        self.temp = self.conditions.temperature + 11.5 * warm + self.temperature_anomaly
+            - precipitation * 0.12;
+        (self.rain, self.snowfall) = snow::split(precipitation, self.temp);
+        self.wind = unit(0.08 + self.weather_rng.next() * 0.65 + precipitation * 0.011);
     }
 
     fn pollinate(&mut self) {
@@ -664,7 +678,7 @@ impl World {
         let half = self.patch.half_width();
         self.bird = false;
         let flyby_chance = 0.125 * cells as f32 / SMALL_CELL_COUNT as f32;
-        if self.rain < 6.0 && self.temp > 2.0 && self.rng.next() < flyby_chance {
+        if self.rain + self.snowfall < 6.0 && self.temp > 2.0 && self.rng.next() < flyby_chance {
             let i = (self.rng.next() * cells as f32) as usize;
             if self.soil[i].worms > 0.035 {
                 self.soil[i].worms -= 0.024;
@@ -749,6 +763,7 @@ impl World {
             daylight: self.daylight,
             sun: self.sun,
             rain: self.rain,
+            snowfall: self.snowfall,
             wind: self.wind,
             wind_donor: (pollen_sources > 0)
                 .then(|| wind_pollen.map(|sum| sum / pollen_sources as f32)),
@@ -831,7 +846,7 @@ impl World {
     }
 
     pub const PLANT_STRIDE: usize = 18;
-    pub const SOIL_STRIDE: usize = 8;
+    pub const SOIL_STRIDE: usize = 9;
 
     fn append_shrubs(&self, data: &mut Vec<f32>) {
         self.woody.append(data);
@@ -877,6 +892,7 @@ impl World {
                 v.nitrogen,
                 v.shade,
                 v.obstruction,
+                v.snow.depth(),
             ]);
         }
     }
@@ -885,6 +901,7 @@ impl World {
         let mut v = [0.0; SUMMARY_SIZE];
         v[0] = self.day as f32;
         v[1] = self.rain;
+        v[41] = self.snowfall;
         v[2] = self.sun;
         v[3] = self.temp;
         v[4] = self.wind;
@@ -918,8 +935,9 @@ impl World {
             v[16] += soil.bacteria;
             v[17] += soil.worms * 0.36;
             v[29] += soil.nitrogen;
+            v[42] += soil.snow.depth();
         }
-        for i in [12, 13, 15, 16, 29] {
+        for i in [12, 13, 15, 16, 29, 42] {
             v[i] /= self.patch.cells() as f32;
         }
         v[18] = self.germinated as f32;
@@ -984,6 +1002,36 @@ mod tests {
     #[test]
     fn equal_environment_produces_equal_plants_on_different_dates() {
         assert_eq!(phenology_for_date(15), phenology_for_date(292));
+    }
+
+    #[test]
+    fn snow_delays_infiltration_and_a_reset_clears_the_pack() {
+        let mut freezing = World::new(PatchSize::Small);
+        let mut liquid = World::new(PatchSize::Small);
+        for world in [&mut freezing, &mut liquid] {
+            world.reset_empty(87236419);
+            world.temp = -5.0;
+        }
+        freezing.snowfall = 12.0;
+        liquid.rain = 12.0;
+        freezing.update_ecosystem(false);
+        liquid.update_ecosystem(false);
+        assert!(freezing.summary()[42] > 0.12);
+        assert_eq!(liquid.summary()[42], 0.0);
+        assert!(liquid.summary()[12] - freezing.summary()[12] > 0.10);
+
+        freezing.snowfall = 0.0;
+        freezing.temp = 12.0;
+        let previously = freezing.summary()[12];
+        freezing.update_ecosystem(false);
+        assert_eq!(freezing.summary()[42], 0.0);
+        assert!(freezing.summary()[12] - previously > 0.10);
+
+        freezing.temp = -5.0;
+        freezing.snowfall = 12.0;
+        freezing.update_ecosystem(false);
+        freezing.reset_empty(87236419);
+        assert_eq!(freezing.summary()[41..43], [0.0, 0.0]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
-import { MeadowScene } from './scene.js?v=14';
-import { NativeSimulation } from './native.js?v=12';
-import { PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=12';
+import { MeadowScene } from './scene.js?v=15';
+import { NativeSimulation } from './native.js?v=15';
+import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=15';
 
 const icons = {
   sprout: '<path d="M12 21c0-6 0-10 5-14M12 15c-1-5-4-7-8-7 0 5 3 7 8 7M12 12c1-6 4-8 9-8-1 5-4 8-9 8M8 21h8"/>',
@@ -14,6 +14,7 @@ const icons = {
   collapse: '<path d="M4 9h5V4m11 5h-5V4m0 16v-5h5M4 15h5v5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.3m0 13.8v2.3M2.8 12h2.3m13.8 0h2.3M5.5 5.5l1.6 1.6m9.8 9.8 1.6 1.6m0-13-1.6 1.6m-9.8 9.8-1.6 1.6"/>',
   rain: '<path d="M4.2 14A3.8 3.8 0 0 1 6 6.9h1a5.2 5.2 0 0 1 10 .6h.5a3.5 3.5 0 0 1 1.9 6.4M8 15l-2 4m7-4-2 4m7-4-2 4"/>',
+  snow: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M3.6 10.6l4.1-1.1-1.1-4.1m10.8 13.2-1.1-4.1 4.1-1.1M3.6 13.4l4.1 1.1-1.1 4.1M17.4 5.4l-1.1 4.1 4.1 1.1"/>',
   cloud: '<path d="M6.6 17a4.2 4.2 0 1 1 .2-8.4 5.4 5.4 0 0 1 10.1.9h.3a3.8 3.8 0 0 1 0 7.5H6.6Z"/>',
   focus: '<path d="M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4"/><circle cx="12" cy="12" r="3"/>',
   grass: '<path d="M3 20h18M12 20c0-7 0-12 3-16m-3 16C10 13 7 8 3 6m10 14c2-5 5-7 8-9M8 20c0-4-2-6-5-7"/>',
@@ -178,7 +179,10 @@ function updateStats(summary) {
   $('today').style.left = percent(day / 365);
   const season = day < 59 ? 0 : day < 151 ? 1 : day < 243 ? 2 : day < 334 ? 3 : 4;
   document.querySelectorAll('.seasons > div').forEach((el, i) => el.classList.toggle('current', i === season));
-  const weather = summary[1] > .1
+  const snowfall = summary[SNOWFALL];
+  const weather = snowfall > .1
+    ? [summary[1] > .1 ? 'Rain and snow' : snowfall > 8 ? 'Heavy snow' : 'Snow', 'snow']
+    : summary[1] > .1
     ? [summary[1] > 8 ? 'Heavy rain' : 'Rain', 'rain']
     : summary[2] < .40 ? ['Cloudy', 'cloud'] : ['Clear', 'sun'];
   if ($('weather').firstElementChild.dataset.icon !== weather[1]) {
@@ -187,7 +191,14 @@ function updateStats(summary) {
   }
   $('weather-text').textContent = weather[0];
   $('weather-temp').textContent = `${Math.round(summary[3])}°C`;
-  $('weather').title = `${summary[1].toFixed(1)} mm rain · ${summary[32].toFixed(1)} h daylight · ${fmt(summary[5])} bee flower visits today`;
+  const details = [
+    `${summary[1].toFixed(1)} mm rain`,
+    snowfall > .1 && `${snowfall.toFixed(1)} mm snowfall (water equivalent)`,
+    summary[MEAN_SNOW_DEPTH] > .001 && `${(summary[MEAN_SNOW_DEPTH] * 100).toFixed(1)} cm average snow depth`,
+    `${summary[32].toFixed(1)} h daylight`,
+    `${fmt(summary[5])} bee flower visits today`,
+  ];
+  $('weather').title = details.filter(Boolean).join(' · ');
 }
 
 function tell(message) {
@@ -230,10 +241,13 @@ function inspectPlant() {
 function inspectSoil() {
   if (selectedSoil === null || !soil) return;
   const tile = soil.subarray(selectedSoil, selectedSoil + SOIL_STRIDE);
-  $('inspect').innerHTML = `<h2>Soil sample</h2><p>Values at the selected point.</p><div class="inspect-grid">${[
+  const readings = [
     ['Moisture', tile[0]], ['Organic matter', tile[1]], ['Fungal activity', tile[2]], ['Bacterial activity', tile[3]], ['Nutrients', tile[5]],
     ['Canopy shade', tile[6]], ['Stem cover', tile[7]],
-  ].map(([name, value]) => `<div>${name}<strong>${percent(value)}</strong></div>`).join('')}</div>`;
+  ].map(([name, value]) => [name, percent(value)]);
+  readings.push(['Snow depth', `${(tile[SNOW_DEPTH] * 100).toFixed(1)} cm`]);
+  $('inspect').innerHTML = `<h2>Soil sample</h2><p>Values at the selected point.</p><div class="inspect-grid">${readings
+    .map(([name, value]) => `<div>${name}<strong>${value}</strong></div>`).join('')}</div>`;
 }
 
 function inspectWood() {
@@ -589,7 +603,7 @@ try {
     failure('The 3D renderer lost its connection. Reload the page to resume.');
   });
   const native = globalThis.webkit?.messageHandlers?.meadow;
-  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=13', { type: 'module' });
+  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=15', { type: 'module' });
   worker.onerror = error => failure(`The simulation worker stopped. ${error.message || 'Reload the page to resume.'}`);
   worker.onmessage = ({ data }) => {
     switch (data.type) {

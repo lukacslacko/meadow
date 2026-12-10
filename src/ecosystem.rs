@@ -38,6 +38,7 @@ pub(super) struct Day<'a> {
     pub daylight: f32,
     pub sun: f32,
     pub rain: f32,
+    pub snowfall: f32,
     pub wind: f32,
     pub wind_donor: Option<Genome>,
 }
@@ -79,11 +80,18 @@ impl Region {
             let desired_light = if p.kind == 1 { 1.65 } else { 1.95 };
             let shade = soil.shade * unit((soil.canopy - p.height + 0.05) * 4.2);
             let light = unit(day.sun * desired_light * (1.0 - 0.58 * shade));
-            let local_temp = day.temp + 1.8 * (light - 0.66) + 1.5 * (0.48 - soil.water);
+            let mut local_temp = day.temp + 1.8 * (light - 0.66) + 1.5 * (0.48 - soil.water);
+            let burial = unit(soil.snow.depth() / (0.026 + p.height * 0.80));
+            local_temp *= 1.0 - 0.86 * burial;
             let warmth = unit((local_temp - 2.0) / 15.0)
                 * (1.0 - unit((local_temp - (28.0 + p.genes[0] * 6.0)) / 16.0));
             let food = unit(soil.nitrogen * 1.22 + 0.34);
-            let supply = water * food * light * warmth * (1.0 - 0.60 * soil.obstruction);
+            let supply = water
+                * food
+                * light
+                * (1.0 - 0.96 * burial)
+                * warmth
+                * (1.0 - 0.60 * soil.obstruction);
             let crowd = if p.kind == 0 {
                 soil.shoots
             } else {
@@ -338,10 +346,22 @@ fn recycle(
             count += 1.0;
         }
     }
-    let rain = day.rain * (0.010 + soil.humus * 0.008 + soil.worms * 0.005);
-    let evap = (0.015 + 0.039 * day.sun * warmth) * (1.0 - soil.shade * 0.38) * soil.water;
+    let mut water_input = day.rain;
+    let mut warmth = warmth;
+    let mut cover = 0.0;
+    if day.snowfall > 0.0 || soil.snow.depth() > 0.0 {
+        let sun = day.sun * soil.snow_exposure * (1.0 - soil.shade * 0.93);
+        water_input += soil.snow.advance(day.snowfall, day.rain, day.temp, sun);
+        cover = unit(soil.snow.depth() / 0.065);
+        warmth += (3.0 / 31.0 - warmth).max(0.0) * 0.86 * cover;
+    }
+    let recharge = water_input * (0.010 + soil.humus * 0.008 + soil.worms * 0.005);
+    let evap = (0.015 + 0.039 * day.sun * warmth)
+        * (1.0 - soil.shade * 0.38)
+        * (1.0 - 0.93 * cover)
+        * soil.water;
     let seep = (soil.water - 0.55 - soil.humus * 0.11).max(0.0) * 0.16;
-    soil.water = unit(soil.water + rain - evap - seep + (around / count - prev[i]) * 0.13);
+    soil.water = unit(soil.water + recharge - evap - seep + (around / count - prev[i]) * 0.13);
     let microbial = warmth * unit(soil.water * 2.3) * (1.0 - unit((soil.water - 0.82) * 3.0));
     let food = unit(soil.litter * 2.0 + soil.humus * 0.6);
     soil.fungi = (soil.fungi + (0.09 + food * microbial - soil.fungi) * 0.035).clamp(0.03, 0.85);
@@ -358,6 +378,6 @@ fn recycle(
     soil.litter -= breakdown;
     soil.humus = unit(soil.humus + breakdown * 0.017 - soil.humus * 0.00058);
     soil.nitrogen =
-        unit(soil.nitrogen + breakdown * 0.029 + 0.00042 - day.rain * soil.nitrogen * 0.00022);
+        unit(soil.nitrogen + breakdown * 0.029 + 0.00042 - water_input * soil.nitrogen * 0.00022);
     breakdown
 }

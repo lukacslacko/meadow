@@ -1,5 +1,6 @@
 import * as T from './vendor/three.module.min.js';
-import { PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=12';
+import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=15';
+import { SnowCover, Snowfall } from './snow.js?v=15';
 import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=12';
 import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, mossTuft } from './woody-model.js?v=12';
 import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=12';
@@ -629,6 +630,8 @@ export class MeadowScene {
 
     this.surface = new T.Group();
     this.scene.add(this.surface);
+    this.snowCover = new SnowCover(earth.topGeo);
+    this.surface.add(this.snowCover);
     this.emptyRun = false;
     this.vegetation = new T.Group();
     this.surface.add(this.vegetation);
@@ -729,10 +732,11 @@ export class MeadowScene {
     this.rain.frustumCulled = false;
     const rng = randomSource(626287);
     this.rainOffsets = Float32Array.from({ length: MAX_RAIN_DROPS * 3 }, rng);
+    this.snowfall = new Snowfall(rng);
     this.rain.visible = false;
     this.visitor = beeModel();
     this.bird = birdModel();
-    this.scene.add(this.rain, this.visitor.bee, this.bird.bird);
+    this.scene.add(this.rain, this.snowfall, this.visitor.bee, this.bird.bird);
     this.data = new Float32Array(0);
     this.soil = null;
     this.summary = null;
@@ -767,7 +771,7 @@ export class MeadowScene {
     this.orbitBookmark = null;
     this.walk = null;
     this.walkTrunks = [];
-    for (const mesh of [this.earthTop, this.earthSide, this.soilTop]) {
+    for (const mesh of [this.earthTop, this.earthSide, this.soilTop, this.snowCover]) {
       mesh.scale.set(this.scale, 1, this.scale);
       mesh.updateMatrixWorld();
     }
@@ -837,7 +841,8 @@ export class MeadowScene {
     let bearing;
     if (walking) {
       const { x, z, yaw, pitch } = this.walk;
-      const y = this.heightAt(x, z) + eyeHeight;
+      const depth = this.soil?.[this.soilCell(x, z) + SNOW_DEPTH] ?? 0;
+      const y = this.heightAt(x, z) + eyeHeight + depth * .82;
       this.camera.position.set(x, y, z);
       this.walkLook.set(
         x + Math.sin(yaw) * Math.cos(pitch),
@@ -909,6 +914,7 @@ export class MeadowScene {
     this.soilItems.visible = soil;
     this.mark.visible = (this.highlight !== null || this.shrubSelection !== null) && !soil;
     this.rain.visible = !soil && this.summary?.[1] > .1;
+    this.snowfall.visible = !soil && this.summary?.[SNOWFALL] > .1;
     if (view === 'walk' && this.walk) {
       this.moveWalk(0, 0);
     } else if (view === 'surface' && this.orbitBookmark) {
@@ -1252,15 +1258,20 @@ export class MeadowScene {
       this.airborneIds.clear();
     }
     const rain = summary[1];
+    const snowfall = summary[SNOWFALL];
+    const precipitation = rain + snowfall;
     const sun = summary[2];
     const solarHeight = T.MathUtils.smoothstep(summary[32], 8.2, 15.8);
-    const cloudCover = rain / (rain + 1.8);
+    const cloudCover = precipitation / (precipitation + 1.8);
     this.sun.intensity = 0.48 + sun * 2.75;
     this.sun.color.copy(lowSun).lerp(clearLight, solarHeight).lerp(cloudLight, cloudCover);
     this.ambient.intensity = T.MathUtils.lerp(1.64, 1.58, cloudCover);
     this.sun.position.set(-4.6 + solarHeight, 3.8 + solarHeight * 2.3, 3.35 - solarHeight * 0.7).multiplyScalar(this.scale);
     this.earthTop.material.color.setScalar(.93 - summary[12] * .3);
     this.rain.visible = this.view !== 'soil' && rain > 0.1;
+    this.snowfall.visible = this.view !== 'soil' && snowfall > 0.1;
+    this.snowCover.update(soil, this.grid, summary[MEAN_SNOW_DEPTH]);
+    if (this.view === 'walk') this.updateCamera();
     this.windy.userData.wind.value = summary[4];
 
     for (const mesh of this.plantMeshes) mesh.count = 0;
@@ -1737,6 +1748,9 @@ export class MeadowScene {
     const s = this.summary;
     if (!s) return;
     const dt = t - this.snapshotTime;
+    if (this.snowfall.visible) {
+      this.snowfall.update(t, s[SNOWFALL], s[4], this.scale, this.view === 'walk', this.renderer.getPixelRatio());
+    }
     if (this.rain.visible) {
       const n = Math.min(MAX_RAIN_DROPS, Math.ceil(Math.max(20, s[1] * 23) * this.scale ** 2));
       const height = this.view === 'walk' ? 3.1 : 1.54;

@@ -6,6 +6,10 @@ Choose **Reset** and use **Patch size** to switch between 12 × 12 m, 6 × 6 m, 
 
 Grass grows a flowering stem with a swollen leaf sheath around the developing head. The green head gradually emerges and opens, then changes color as its seeds ripen. Warmth, moisture, and light affect how quickly each shoot progresses. [USDA grass seed growth stages](https://www.rma.usda.gov/sites/default/files/handbooks/2021-25035-Grass-Seed.pdf#page=38)
 
+## Snow
+
+Precipitation falls as snow below freezing and can mix with rain just above it. Snow accumulates on the ground, settles, and melts as the temperature rises. Sunny spots clear earlier than shaded ones, and meltwater adds to local soil moisture. The weather tooltip reports snowfall in water-equivalent millimeters and average snow depth. In **Soil** view, click a spot to read its snow depth. The model uses approximate daily melt rates. [USGS snow and melt model](https://pubs.usgs.gov/sir/2008/5006/pdf/SIR2008-5006.pdf#page=103)
+
 ## Camera controls
 
 **Orbit** gives an outside perspective view. Drag to orbit, scroll to move the camera closer or farther away, and click a plant to inspect it. **Soil** shows the subsurface map.
