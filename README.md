@@ -32,7 +32,7 @@ Decay responds to local soil moisture, temperature, and decomposer activity. Lea
 
 ## Fallen wood
 
-Brittle canes and slender branches can split into two or three pieces on impact. Small pieces can roll or shift sideways into a lower resting position. Large pieces rest on the terrain and against older wood. The simulation recalculates support at landing, when a support disappears, and at least every 14 simulated days. Playback and time jumps use the same resting poses.
+Brittle canes and slender branches can split into two or three pieces on impact. Small pieces can roll or shift sideways into a lower resting position. Large pieces rest on the terrain and against older wood. Landings and disappearing supports trigger local checks, and the full patch settles at least every 14 simulated days. Playback and time jumps use the same resting poses.
 
 Rain, local soil moisture, shade, and contact with the ground affect decay. Bark weathers and peels, rotten wood loses strength, and larger pieces can develop cavities, flatten, and break again. Fragments retain their remaining biomass and eventually return it to local soil litter. The visible stages are loosely based on field descriptions of coarse woody debris. [Forest Service downed wood field guide](https://research.fs.usda.gov/sites/default/files/2024-09/wo-v9-4_sep2024_fg_nfi_natl.pdf#page=192)
 

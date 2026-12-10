@@ -30,6 +30,17 @@ struct Timber {
     can_split: bool,
 }
 
+impl Timber {
+    fn contact_line(&self) -> WoodLine {
+        let (radius, depth) = self.decay.dimensions(self.piece.size, self.piece.remaining);
+        WoodLine {
+            ends: self.piece.ground,
+            radius,
+            depth,
+        }
+    }
+}
+
 pub(super) struct Litter {
     loose: Vec<LooseDebris>,
     wood: Vec<Timber>,
@@ -37,8 +48,7 @@ pub(super) struct Litter {
     contacts: WoodContacts,
     resettle_after: u8,
     new_wood_from: Option<usize>,
-    removed_support: bool,
-    softening: bool,
+    removed_supports: Vec<WoodLine>,
 }
 
 impl Litter {
@@ -49,8 +59,7 @@ impl Litter {
         contacts: WoodContacts::EMPTY,
         resettle_after: 0,
         new_wood_from: None,
-        removed_support: false,
-        softening: false,
+        removed_supports: Vec::new(),
     };
 
     pub fn leaf(
@@ -220,7 +229,6 @@ impl Litter {
             piece.lose_mass(tile, decay_activity(tile, temperature) * rate)
         });
 
-        let wood_count = self.wood.len();
         self.wood.retain_mut(|wood| {
             let p = &mut wood.piece;
             p.age = p.age.saturating_add(1);
@@ -230,13 +238,18 @@ impl Litter {
             tile.obstruction = unit(
                 tile.obstruction + 8.0 * p.size * p.remaining * (0.3 + 0.7 * wood.decay.strength),
             );
+            if !present {
+                self.removed_supports.push(WoodLine {
+                    ends: p.ground,
+                    radius: p.size * 1.2,
+                    depth: 0.0,
+                });
+            }
             present
         });
-        self.removed_support |= self.wood.len() != wood_count;
 
         if self.resettle_after == 0 {
             self.fracture_rotted(patch);
-            self.softening = true;
         }
     }
 
@@ -271,39 +284,41 @@ impl Litter {
             second.decay.brackets *= 0.76;
             self.wood[i] = first;
             self.wood.insert(i + 1, second);
-            self.removed_support = true;
         }
     }
 
     pub fn settle(&mut self, patch: PatchSize) {
+        let new_start = self.new_wood_from.take().unwrap_or(self.wood.len());
         if self.wood.is_empty() {
             self.resettle_after = 0;
+            self.removed_supports.clear();
             return;
         }
 
-        let new_wood = self.new_wood_from.take();
-        let rebuild = self.removed_support || self.resettle_after == 0;
-        let start = if rebuild {
+        let periodic = self.resettle_after == 0;
+        let rebuild = periodic || !self.removed_supports.is_empty();
+        if rebuild {
             self.contacts.begin(patch);
-            self.removed_support = false;
+            if !periodic {
+                for &removed in &self.removed_supports {
+                    self.contacts.disturb(removed);
+                }
+            }
+            self.removed_supports.clear();
+        }
+        if periodic {
             self.resettle_after = 14;
-            0
-        } else if let Some(start) = new_wood {
-            start
-        } else {
-            return;
-        };
-
-        for wood in &mut self.wood[start..] {
+        }
+        let start = if rebuild { 0 } else { new_start };
+        for (i, wood) in self.wood.iter_mut().enumerate().skip(start) {
+            let line = wood.contact_line();
+            let new_piece = i >= new_start;
+            if !periodic && !new_piece && !self.contacts.is_disturbed(line) {
+                self.contacts.register(line);
+                continue;
+            }
             let p = &mut wood.piece;
-            let (radius, depth) = wood.decay.dimensions(p.size, p.remaining);
-            let line = WoodLine {
-                ends: p.ground,
-                radius,
-                depth,
-            };
-            let loose =
-                p.size < 0.049 && (p.age == 0 || (self.softening && wood.decay.strength < 0.24));
+            let loose = p.size < 0.049 && (p.age == 0 || (periodic && wood.decay.strength < 0.24));
             p.ground = if loose {
                 tumble(
                     &mut self.contacts,
@@ -317,9 +332,17 @@ impl Litter {
             if loose {
                 p.tile = tile_at(p.ground, patch);
             }
-            wood.contact = ground_contact(p.ground, depth, patch);
+            if !periodic
+                && !new_piece
+                && p.ground
+                    .iter()
+                    .zip(line.ends)
+                    .any(|(a, b)| (a.y - b.y).abs() > 0.001)
+            {
+                self.contacts.disturb(line);
+            }
+            wood.contact = ground_contact(p.ground, line.depth, patch);
         }
-        self.softening = false;
     }
 
     pub fn append(&self, out: &mut Vec<f32>) {

@@ -40,7 +40,7 @@ function jump() {
 
 async function load() {
   try {
-    const response = await fetch('./meadow.wasm?v=12');
+    const response = await fetch('./meadow.wasm?v=13');
     if (!response.ok) throw new Error(`WebAssembly HTTP ${response.status}`);
     const module = await WebAssembly.instantiate(await response.arrayBuffer());
     sim = module.instance.exports;

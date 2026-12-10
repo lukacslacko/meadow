@@ -43,6 +43,7 @@ impl WoodLine {
 
 pub(super) struct WoodContacts {
     buckets: Vec<Vec<usize>>,
+    disturbed: Vec<bool>,
     placed: Vec<WoodLine>,
     seen: Vec<usize>,
     constraints: Vec<Support>,
@@ -61,6 +62,7 @@ struct Support {
 impl WoodContacts {
     pub const EMPTY: Self = Self {
         buckets: Vec::new(),
+        disturbed: Vec::new(),
         placed: Vec::new(),
         seen: Vec::new(),
         constraints: Vec::new(),
@@ -77,8 +79,20 @@ impl WoodContacts {
         for bucket in &mut self.buckets {
             bucket.clear();
         }
+        self.disturbed.resize(self.side * self.side, false);
+        self.disturbed.fill(false);
         self.placed.clear();
         self.seen.clear();
+    }
+
+    pub fn disturb(&mut self, line: WoodLine) {
+        for index in bucket_cells(line, self.side, self.half) {
+            self.disturbed[index] = true;
+        }
+    }
+
+    pub fn is_disturbed(&self, line: WoodLine) -> bool {
+        bucket_cells(line, self.side, self.half).any(|index| self.disturbed[index])
     }
 
     pub fn place(&mut self, line: WoodLine) -> [Point; 2] {
@@ -101,27 +115,24 @@ impl WoodContacts {
             });
         }
 
-        let bounds = self.buckets_for(line);
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
             self.seen.fill(usize::MAX);
         }
         let stamp = self.stamp;
-        for row in bounds[2]..=bounds[3] {
-            for col in bounds[0]..=bounds[1] {
-                for &index in &self.buckets[row * self.side + col] {
-                    if self.seen[index] == stamp {
-                        continue;
-                    }
-                    self.seen[index] = stamp;
-                    support_from_wood(
-                        &mut self.constraints,
-                        line,
-                        self.placed[index],
-                        length,
-                        samples,
-                    );
+        for cell in bucket_cells(line, self.side, self.half) {
+            for &index in &self.buckets[cell] {
+                if self.seen[index] == stamp {
+                    continue;
                 }
+                self.seen[index] = stamp;
+                support_from_wood(
+                    &mut self.constraints,
+                    line,
+                    self.placed[index],
+                    length,
+                    samples,
+                );
             }
         }
 
@@ -130,30 +141,36 @@ impl WoodContacts {
     }
 
     pub fn register(&mut self, line: WoodLine) {
-        let bounds = self.buckets_for(line);
         let placed = self.placed.len();
         self.placed.push(line);
         self.seen.push(usize::MAX);
-        for row in bounds[2]..=bounds[3] {
-            for col in bounds[0]..=bounds[1] {
-                self.buckets[row * self.side + col].push(placed);
-            }
+        for index in bucket_cells(line, self.side, self.half) {
+            self.buckets[index].push(placed);
         }
     }
+}
 
-    fn buckets_for(&self, line: WoodLine) -> [usize; 4] {
-        let [a, b] = line.ends;
-        let margin = line.radius + CONTACT_GAP;
-        let cell = |m| {
-            (((m + self.half) * self.side as f32 / (2.0 * self.half)) as usize).min(self.side - 1)
-        };
-        [
-            cell(a.x.min(b.x) - margin),
-            cell(a.x.max(b.x) + margin),
-            cell(a.z.min(b.z) - margin),
-            cell(a.z.max(b.z) + margin),
-        ]
+fn bucket_cells(line: WoodLine, side: usize, half: f32) -> impl Iterator<Item = usize> {
+    let [mut a, mut b] = line.ends;
+    if a.z > b.z {
+        std::mem::swap(&mut a, &mut b);
     }
+    let margin = line.radius + CONTACT_GAP;
+    let width = 2.0 * half / side as f32;
+    let cell = move |m| (((m + half) / width) as usize).min(side - 1);
+    let dz = b.z - a.z;
+    (cell(a.z - margin)..=cell(b.z + margin)).flat_map(move |row| {
+        // Clip to the current row before expanding horizontally by the radius.
+        let (x0, x1) = if dz > 0.0 {
+            let lo = row as f32 * width - half;
+            let t0 = unit((lo - margin - a.z) / dz);
+            let t1 = unit((lo + width + margin - a.z) / dz);
+            (lerp(a.x, b.x, t0), lerp(a.x, b.x, t1))
+        } else {
+            (a.x, b.x)
+        };
+        (cell(x0.min(x1) - margin)..=cell(x0.max(x1) + margin)).map(move |col| row * side + col)
+    })
 }
 
 fn support_from_wood(
@@ -332,5 +349,29 @@ mod tests {
             let distance = (p.x - q.x).hypot(p.z - q.z).hypot(p.y - q.y);
             assert!(distance + 0.002 >= above.radius_at(t) + below.radius_at(u));
         }
+    }
+
+    #[test]
+    fn a_diagonal_log_marks_its_path_and_supports_crossing_wood() {
+        let diagonal = log((-4.8, -4.8), (4.8, 4.8), 0.16);
+        let crossing = log((-1.4, 4.6), (4.6, -1.4), 0.13);
+        let distant = log((-3.8, 3.4), (-3.2, 4.4), 0.13);
+        let mut contacts = WoodContacts::EMPTY;
+        contacts.begin(PatchSize::Woodland);
+        contacts.disturb(diagonal);
+        assert!(contacts.is_disturbed(crossing));
+        assert!(!contacts.is_disturbed(distant));
+        let below = WoodLine {
+            ends: contacts.place(diagonal),
+            ..diagonal
+        };
+        let above = WoodLine {
+            ends: contacts.place(crossing),
+            ..crossing
+        };
+        assert!(
+            above.at(0.5).y - below.at(2.0 / 3.0).y
+                >= above.radius_at(0.5) + below.radius_at(2.0 / 3.0) - 0.001
+        );
     }
 }
