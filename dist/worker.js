@@ -1,4 +1,4 @@
-import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE, SUMMARY_SIZE } from './model-layout.js?v=16';
+import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE, SUMMARY_SIZE } from './model-layout.js?v=17';
 const INITIAL_SEED = 87236419;
 
 let sim;
@@ -40,7 +40,7 @@ function jump() {
 
 async function load() {
   try {
-    const response = await fetch('./meadow.wasm?v=16');
+    const response = await fetch('./meadow.wasm?v=17');
     if (!response.ok) throw new Error(`WebAssembly HTTP ${response.status}`);
     const module = await WebAssembly.instantiate(await response.arrayBuffer());
     sim = module.instance.exports;
@@ -64,6 +64,12 @@ onmessage = ({ data }) => {
         break;
       case 'conditions':
         sim.set_conditions(...data.values);
+        break;
+      case 'view':
+        if (!job) {
+          sim.set_view(data.x ?? NaN, data.z ?? NaN, data.selected);
+          snapshot();
+        }
         break;
       case 'reset':
         job = null;

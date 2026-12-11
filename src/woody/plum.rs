@@ -114,18 +114,34 @@ impl WoodyPlant {
         } else {
             (0.32 + 0.16 * f32::from(base.laterals) + self.rng.next() * 0.18).min(0.94)
         };
-        let yaw = if continuation {
-            base.yaw + (self.rng.next() - 0.5) * 1.18
-        } else {
-            base.yaw + 1.15 + f32::from(base.laterals) * 2.39996 + self.rng.next() * 0.76
-        };
-        let slope = if extend_leader {
-            0.65 + 0.23 * top_room + self.rng.next() * 0.105
+        let (yaw, slope) = if extend_leader {
+            // New wood reorients upward after each flush. A lateral released by
+            // damage retains a bend at the old fork and turns toward open sky.
+            let probe = |x, z| {
+                site.canopies.light(
+                    Point::new(base.tip.x + x, base.tip.y + 0.10, base.tip.z + z),
+                    self.id,
+                )
+            };
+            let turn = self.rng.next() * super::TAU;
+            let x = base.direction.x * 0.24
+                + 0.045 * turn.cos()
+                + 0.33 * (probe(0.55, 0.) - probe(-0.55, 0.));
+            let z = base.direction.z * 0.24
+                + 0.045 * turn.sin()
+                + 0.33 * (probe(0., 0.55) - probe(0., -0.55));
+            (z.atan2(x), 1. / (1. + x * x + z * z).sqrt())
         } else if continuation {
-            (base.slope * 0.64 + (self.rng.next() - 0.28) * 0.60).clamp(-0.24, 0.90)
+            (
+                base.yaw + (self.rng.next() - 0.5) * 1.18,
+                (base.slope * 0.64 + (self.rng.next() - 0.28) * 0.60).clamp(-0.24, 0.90),
+            )
         } else {
-            (0.23 + self.rng.next() * 0.54 - 0.17 * unit(base.tip.y / height_goal))
-                .clamp(-0.12, 0.83)
+            (
+                base.yaw + 1.15 + f32::from(base.laterals) * 2.39996 + self.rng.next() * 0.76,
+                (0.23 + self.rng.next() * 0.54 - 0.17 * unit(base.tip.y / height_goal))
+                    .clamp(-0.12, 0.83),
+            )
         };
         let tier = if continuation {
             base.tier

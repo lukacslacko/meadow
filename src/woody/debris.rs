@@ -25,15 +25,68 @@ struct LooseDebris {
     fruit: bool,
 }
 
+// A fracture releases a connected subtree. All its axes rotate in the same
+// fall plane, and each child lands at its attachment on the fallen parent.
+#[derive(Clone, Copy)]
+pub(super) struct FallenAxis {
+    ends: [Point; 2],
+    yaw: f32,
+    pitch: f32,
+}
+
+impl FallenAxis {
+    fn land(axis: &Axis, parent: Option<Self>) -> Self {
+        let (start, yaw, pitch) = if let Some(p) = parent {
+            (lerp(p.ends[0], p.ends[1], axis.attach), p.yaw, p.pitch)
+        } else {
+            let d = axis.direction;
+            (
+                axis.start.offset(
+                    Point::new(axis.yaw.cos(), 0., axis.yaw.sin()),
+                    axis.start.y.max(0.) * 0.18,
+                ),
+                axis.yaw,
+                d.y.atan2(d.x.hypot(d.z)),
+            )
+        };
+        let (hz, hx) = yaw.sin_cos();
+        let (sin, cos) = pitch.sin_cos();
+        let d = axis.direction;
+        let along = d.x * hx + d.z * hz;
+        let rotated = along * cos + d.y * sin;
+        let mut dx = d.x + (rotated - along) * hx;
+        let mut dz = d.z + (rotated - along) * hz;
+        let projected = dx.hypot(dz);
+        if projected > 0.0001 {
+            dx /= projected;
+            dz /= projected;
+        } else {
+            dx = hx;
+            dz = hz;
+        }
+        let base = Point::new(start.x, 0., start.z);
+        let end = base.offset(Point::new(dx, 0., dz), axis.length);
+        Self {
+            ends: [base, end],
+            yaw,
+            pitch,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Timber {
     piece: Debris,
     decay: WoodDecay,
     contact: f32,
     can_split: bool,
+    fall_pitch: f32,
 }
 
 impl Timber {
+    fn load_bearing(&self) -> bool {
+        self.piece.size * self.piece.remaining.sqrt() >= 0.045 && self.decay.strength > 0.24
+    }
     fn contact_line(&self) -> WoodLine {
         let (radius, depth) = self.decay.dimensions(self.piece.size, self.piece.remaining);
         WoodLine {
@@ -156,7 +209,20 @@ impl Litter {
         ground
     }
 
+    #[cfg(test)]
     pub fn branch(&mut self, owner: u32, species: Kind, axis: &Axis, patch: PatchSize) {
+        self.drop_axis(owner, species, axis, None, patch);
+    }
+
+    pub fn drop_axis(
+        &mut self,
+        owner: u32,
+        species: Kind,
+        axis: &Axis,
+        parent: Option<FallenAxis>,
+        patch: PatchSize,
+    ) -> FallenAxis {
+        let fall_pose = FallenAxis::land(axis, parent);
         self.new_wood_from.get_or_insert(self.wood.len());
         let size = axis.radius();
         let length = axis.length;
@@ -178,13 +244,6 @@ impl Litter {
         } else {
             1
         };
-        let yaw = if axis.direction.x.hypot(axis.direction.z) > 0.002 {
-            axis.direction.z.atan2(axis.direction.x)
-        } else {
-            axis.yaw
-        };
-        let heading = Point::new(yaw.cos(), 0.0, yaw.sin());
-        let origin = axis.start.offset(heading, axis.start.y * 0.18);
         let mass = wood_mass(length, size);
         let mut from = 0.0;
 
@@ -195,10 +254,9 @@ impl Litter {
             } else {
                 (index as f32 + 1.0 + (variation(id ^ 97) - 0.5) * 0.34) / count as f32
             };
-            let fragment_size = size * (1.0 - 0.32 * from);
             let mut ends = [
-                origin.offset(heading, length * from),
-                origin.offset(heading, length * to),
+                lerp(fall_pose.ends[0], fall_pose.ends[1], from),
+                lerp(fall_pose.ends[0], fall_pose.ends[1], to),
             ];
             if count > 1 {
                 ends = drift(
@@ -207,27 +265,37 @@ impl Litter {
                     (variation(id) - 0.5) * 0.19,
                 );
             }
-            ends = ends.map(|p| on_ground(p, patch));
+            // Material that falls outside this simulated ground leaves the patch.
+            let Some((lo, hi)) = clip_to_ground(ends, patch) else {
+                from = to;
+                continue;
+            };
+            let start_t = from + (to - from) * lo;
+            let end_t = from + (to - from) * hi;
+            let ends = [lerp(ends[0], ends[1], lo), lerp(ends[0], ends[1], hi)];
+            let fragment_size = size * (1.0 - 0.32 * start_t);
             self.wood.push(Timber {
                 piece: Debris {
                     owner,
                     species,
                     id,
-                    start: [axis.at(from), axis.at(to)],
+                    start: [axis.at(start_t), axis.at(end_t)],
                     ground: ends,
                     tile: tile_at(ends, patch),
                     size: fragment_size,
-                    mass: mass * mass_fraction(from, to),
+                    mass: mass * mass_fraction(start_t, end_t),
                     remaining: 1.0,
                     age: 0,
-                    angle: 0.0,
+                    angle: fall_pose.yaw,
                 },
+                fall_pitch: fall_pose.pitch,
                 decay: WoodDecay::new(brittle),
                 contact: 0.55,
-                can_split: length * (to - from) > 0.46 && fragment_size > 0.018,
+                can_split: length * (end_t - start_t) > 0.46 && fragment_size > 0.018,
             });
             from = to;
         }
+        fall_pose
     }
 
     fn next_id(&mut self) -> u32 {
@@ -321,10 +389,18 @@ impl Litter {
             first.can_split = false;
             second.can_split = false;
             second.piece.id = self.next_id();
-            first.piece.ground = drift([ends[0], lerp(ends[0], break_at, 0.97)], -0.055, -0.029)
-                .map(|p| on_ground(p, patch));
-            second.piece.ground = drift([lerp(break_at, ends[1], 0.035), ends[1]], 0.12, 0.051)
-                .map(|p| on_ground(p, patch));
+            let open_crack = |ends, turn, shift| {
+                let moved = drift(ends, turn, shift);
+                if moved.iter().all(|&p| inside_ground(p, patch)) {
+                    moved
+                } else {
+                    ends
+                }
+            };
+            first.piece.ground =
+                open_crack([ends[0], lerp(ends[0], break_at, 0.97)], -0.055, -0.029);
+            second.piece.ground =
+                open_crack([lerp(break_at, ends[1], 0.035), ends[1]], 0.12, 0.051);
             second.piece.size *= 1.0 - 0.32 * seam;
             first.piece.mass *= mass_fraction(0.0, seam);
             second.piece.mass *= mass_fraction(seam, 1.0);
@@ -348,7 +424,10 @@ impl Litter {
             return;
         }
 
-        let periodic = self.resettle_after == 0;
+        // A heavy landing displaces light brush. On a rebuild, place sound
+        // timber in fall order first, then let loose sticks settle around it.
+        let new_load = self.wood[new_start..].iter().any(Timber::load_bearing);
+        let periodic = self.resettle_after == 0 || new_load;
         let rebuild = periodic || !self.removed_supports.is_empty();
         if rebuild {
             self.contacts.begin(patch);
@@ -363,48 +442,77 @@ impl Litter {
             self.resettle_after = 14;
         }
         let start = if rebuild { 0 } else { new_start };
-        for (i, wood) in self.wood.iter_mut().enumerate().skip(start) {
-            let line = wood.contact_line();
-            let new_piece = i >= new_start;
-            if !periodic && !new_piece && !self.contacts.is_disturbed(line) {
-                self.contacts.register(line);
-                continue;
-            }
-            let p = &mut wood.piece;
-            let loose = p.size < 0.049 && (p.age == 0 || (periodic && wood.decay.strength < 0.24));
-            p.ground = if loose {
-                tumble(
+        for structural in [true, false] {
+            for (i, wood) in self.wood.iter_mut().enumerate().skip(start) {
+                if wood.load_bearing() != structural {
+                    continue;
+                }
+                let line = wood.contact_line();
+                let new_piece = i >= new_start;
+                if !periodic && !new_piece && !self.contacts.is_disturbed(line) {
+                    self.contacts.register(line);
+                    continue;
+                }
+                let p = &mut wood.piece;
+                // Static friction holds resting wood. Test rolling on impact,
+                // or when the supporting surface has changed under the piece.
+                p.ground = tumble(
                     &mut self.contacts,
                     line,
                     patch,
-                    p.id ^ u32::from(p.age / 14),
-                )
-            } else {
-                self.contacts.place(line)
-            };
-            if loose {
+                    p.id,
+                    new_piece || !structural,
+                );
                 p.tile = tile_at(p.ground, patch);
+                if !periodic
+                    && !new_piece
+                    && p.ground.iter().zip(line.ends).any(|(a, b)| {
+                        (a.y - b.y).abs() + (a.x - b.x).abs() + (a.z - b.z).abs() > 0.001
+                    })
+                {
+                    self.contacts.disturb(line);
+                    self.contacts.disturb(WoodLine {
+                        ends: p.ground,
+                        ..line
+                    });
+                }
+                wood.contact = ground_contact(p.ground, line.depth, patch);
             }
-            if !periodic
-                && !new_piece
-                && p.ground
-                    .iter()
-                    .zip(line.ends)
-                    .any(|(a, b)| (a.y - b.y).abs() > 0.001)
-            {
-                self.contacts.disturb(line);
-            }
-            wood.contact = ground_contact(p.ground, line.depth, patch);
         }
     }
 
+    #[cfg(test)]
     pub fn append(&self, out: &mut Vec<f32>) {
+        self.append_view(out, PatchSize::Woodland, crate::DisplayView::OVERVIEW);
+    }
+    pub fn fallen_leaf_counts(&self) -> std::collections::HashMap<u32, u32> {
+        let mut counts = std::collections::HashMap::new();
         for loose in self.ground_litter.iter().flatten().chain(&self.loose) {
+            if !loose.fruit {
+                *counts.entry(loose.piece.owner).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+    pub fn append_view(&self, out: &mut Vec<f32>, patch: PatchSize, view: crate::DisplayView) {
+        let fraction = if patch.grid() > 100 {
+            let count = self.loose.len() + self.ground_litter.iter().map(Vec::len).sum::<usize>();
+            (45_000. / count.max(1) as f32).min(1.)
+        } else {
+            1.
+        };
+        for loose in self.ground_litter.iter().flatten().chain(&self.loose) {
+            let pos = loose.piece.ground[0];
+            if !loose.fruit && !view.visible(pos.x, pos.z, loose.piece.id, fraction) {
+                continue;
+            }
             loose.piece.append(out, if loose.fruit { 9.0 } else { 6.0 });
             out.extend_from_slice(&[0.0; 7]);
         }
         for wood in &self.wood {
+            let start = out.len();
             wood.piece.append(out, 7.0);
+            out[start + 12] = wood.fall_pitch;
             out.extend_from_slice(&wood.decay.pack());
         }
     }
@@ -448,17 +556,50 @@ impl Debris {
     }
 }
 
-fn tumble(contacts: &mut WoodContacts, line: WoodLine, patch: PatchSize, seed: u32) -> [Point; 2] {
+fn tumble(
+    contacts: &mut WoodContacts,
+    line: WoodLine,
+    patch: PatchSize,
+    seed: u32,
+    loose: bool,
+) -> [Point; 2] {
     let mut best = contacts.rest(line);
     let floor = ground_height(lerp(best[0], best[1], 0.5), patch.half_width());
     let merit = |ends: [Point; 2]| (ends[0].y + ends[1].y) * 0.44 + ends[0].y.max(ends[1].y) * 0.12;
     let mut best_score = merit(best);
-    if best_score - floor > line.depth + 0.037 {
+    let changed = best
+        .iter()
+        .zip(line.ends)
+        .any(|(a, b)| (a.y - b.y).abs() > 0.009);
+    if (loose || changed)
+        && best_score - floor > line.depth + if line.radius < 0.049 { 0.016 } else { 0.037 }
+    {
         let sign = if variation(seed) < 0.5 { 1.0 } else { -1.0 };
-        for (turn, shift) in [(0.24, 0.115), (-0.24, -0.115), (0.49, 0.215)] {
-            let ends = drift(line.ends, turn * sign, shift * sign).map(|p| on_ground(p, patch));
+        let step = (line.radius * 1.5).clamp(0.115, 0.23);
+        let turn = if line.radius < 0.049 { 0.24 } else { 0.065 };
+        for (angle, shift, slide) in [
+            (turn, step, 0.),
+            (-turn, -step, 0.),
+            (-turn, 2. * step, 0.),
+            (turn, -2. * step, 0.),
+            (turn, step, step),
+            (-turn, -step, -step),
+            (-turn, 0., 2. * step),
+            (turn, 0., -2. * step),
+        ] {
+            let mut ends = drift(line.ends, angle * sign, shift * sign);
+            let dx = ends[1].x - ends[0].x;
+            let dz = ends[1].z - ends[0].z;
+            let distance = dx.hypot(dz).max(0.001);
+            for end in &mut ends {
+                end.x += slide * dx / distance;
+                end.z += slide * dz / distance;
+            }
+            if !ends.iter().all(|&p| inside_ground(p, patch)) {
+                continue;
+            }
             let candidate = contacts.rest(WoodLine { ends, ..line });
-            let score = merit(candidate) + shift.abs() * 0.092;
+            let score = merit(candidate) + shift.hypot(slide) * 0.084;
             if score < best_score {
                 best = candidate;
                 best_score = score;
@@ -521,6 +662,55 @@ fn mass_fraction(from: f32, to: f32) -> f32 {
     (volume(to) - volume(from)) / volume(1.0)
 }
 
+fn inside_ground(p: Point, patch: PatchSize) -> bool {
+    patch.inside_margin(p.x, p.z, 0.025)
+}
+
+fn clip_to_ground([a, b]: [Point; 2], patch: PatchSize) -> Option<(f32, f32)> {
+    let inside = |t| inside_ground(lerp(a, b, t), patch);
+    if inside(0.) && inside(1.) {
+        return Some((0., 1.));
+    }
+    let (dx, dz) = (b.x - a.x, b.z - a.z);
+    let norm = dx * dx + dz * dz;
+    if norm < 0.0000001 {
+        return None;
+    }
+    let corner = 0.9 * patch.half_width();
+    // The closest point to the rounded rectangle lies on a face or opposite
+    // a corner centre. Find an interior point, then bisect the two boundaries.
+    let mut candidates = vec![0., 1., 0.5];
+    for c in [-corner, corner] {
+        if dx.abs() > 0.00001 {
+            candidates.push(unit((c - a.x) / dx));
+        }
+        if dz.abs() > 0.00001 {
+            candidates.push(unit((c - a.z) / dz));
+        }
+        for z in [-corner, corner] {
+            candidates.push(unit(((c - a.x) * dx + (z - a.z) * dz) / norm));
+        }
+    }
+    let mid = candidates.into_iter().find(|&t| inside(t))?;
+    let boundary = |end: f32| {
+        if inside(end) {
+            return end;
+        }
+        let (mut out, mut within) = (end, mid);
+        for _ in 0..18 {
+            let t = (out + within) * 0.5;
+            if inside(t) {
+                within = t;
+            } else {
+                out = t;
+            }
+        }
+        within
+    };
+    let (lo, hi) = (boundary(0.), boundary(1.));
+    ((hi - lo) * norm.sqrt() > 0.005).then_some((lo, hi))
+}
+
 fn on_ground(p: Point, patch: PatchSize) -> Point {
     let scale = patch.half_width() / 1.2;
     let limit = 1.08 * scale;
@@ -566,6 +756,71 @@ mod tests {
             wind: 0.25,
             rain,
         }
+    }
+
+    #[test]
+    fn one_falling_trunk_keeps_its_joints_and_does_not_climb_its_own_cut_faces() {
+        let patch = PatchSize::Woodland;
+        let mut litter = Litter::EMPTY;
+        let mut parent = None;
+        let mut wood_mass_before = 0.;
+        for i in 0..8 {
+            let yaw = 0.11 + 0.09 * i as f32;
+            let mut stem = new_axis(None, 1., 0, yaw, 0.999, 0.60, false, true);
+            stem.length = 0.60;
+            stem.start = Point::new(0., 0.6 * i as f32, 0.);
+            stem.thickness = 0.12 - i as f32 * 0.006;
+            stem.tip = stem.at(1.);
+            wood_mass_before += wood_mass(stem.length, stem.radius());
+            parent = Some(litter.drop_axis(12, Kind::Plum, &stem, parent, patch));
+        }
+        litter.settle(patch);
+        assert_eq!(litter.wood.len(), 8);
+        let last = litter.wood.last().unwrap().piece.ground[1];
+        assert!(last.x.hypot(last.z) > 4.7);
+        let mass: f32 = litter.wood.iter().map(|w| w.piece.mass).sum();
+        assert!((mass - wood_mass_before).abs() < 0.00001);
+        for wood in &litter.wood {
+            let p = wood.piece;
+            for e in p.ground {
+                assert!(e.y - ground_height(e, patch.half_width()) < p.size + 0.025);
+            }
+        }
+        for pair in litter.wood.windows(2) {
+            let a = pair[0].piece.ground[1];
+            let b = pair[1].piece.ground[0];
+            assert!((a.x - b.x).hypot(a.z - b.z) < 0.005);
+        }
+    }
+
+    #[test]
+    fn a_trunk_displaces_brush_and_a_fall_past_the_edge_exports_the_overhang() {
+        let patch = PatchSize::Large;
+        let mut litter = Litter::EMPTY;
+        for i in 0..12 {
+            let mut twig = new_axis(None, 0., 1, super::super::TAU / 4., 0., 1., false, true);
+            twig.thickness = 0.014;
+            twig.start = Point::new(i as f32 * 0.02, 0., -0.5);
+            twig.tip = twig.at(1.);
+            litter.branch(1, Kind::Rose, &twig, patch);
+        }
+        litter.settle(patch);
+        let mut trunk = new_axis(None, 0., 0, 0., 0., 2.4, false, true);
+        trunk.start = Point::new(-1.2, 0., 0.);
+        trunk.tip = trunk.at(1.);
+        trunk.thickness = 0.18;
+        litter.branch(2, Kind::Plum, &trunk, patch);
+        litter.settle(patch);
+        let log = litter.wood.last().unwrap();
+        assert!(log.contact > 0.83);
+        let a = Point::new(2., 0., 0.);
+        let b = Point::new(4., 0., 0.);
+        let (lo, hi) = clip_to_ground([a, b], patch).unwrap();
+        assert!(lo == 0. && (hi - 0.4875).abs() < 0.001);
+        assert!(clip_to_ground([b, Point::new(6., 0., 2.)], patch).is_none());
+        let inside =
+            clip_to_ground([Point::new(-5., 0., 2.9), Point::new(5., 0., 2.9)], patch).unwrap();
+        assert!(inside.0 > 0.2 && inside.1 < 0.8 && inside.1 - inside.0 > 0.5);
     }
 
     #[test]

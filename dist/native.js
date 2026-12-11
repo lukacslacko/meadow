@@ -1,10 +1,11 @@
-import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE } from './model-layout.js?v=16';
+import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE } from './model-layout.js?v=17';
 
 export class NativeSimulation {
   constructor(bridge) {
     this.bridge = bridge;
     this.queue = Promise.resolve();
     this.job = null;
+    this.view = {};
     this.postMessage({ type: 'initialize' });
   }
 
@@ -28,10 +29,14 @@ export class NativeSimulation {
   }
 
   async snapshot(ticked = false) {
-    const packet = await this.call('snapshot');
-    const binary = atob(packet.bytes);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const packet = await this.call('snapshot', this.view);
+    let bytes;
+    if (Uint8Array.fromBase64) bytes = Uint8Array.fromBase64(packet.bytes);
+    else {
+      const binary = atob(packet.bytes);
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    }
     const values = new Float32Array(bytes.buffer);
     const plantEnd = packet.plants * PLANT_STRIDE;
     const soilEnd = plantEnd + packet.grid * packet.grid * SOIL_STRIDE;
@@ -63,7 +68,12 @@ export class NativeSimulation {
         await this.call('advance', data);
         await this.snapshot(true);
         break;
+      case 'view':
+        this.view = { x: data.x, z: data.z, selected: data.selected };
+        await this.snapshot();
+        break;
       case 'reset':
+        this.view = {};
         await this.call('reset', data);
         await this.snapshot();
         break;

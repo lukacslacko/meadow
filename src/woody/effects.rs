@@ -1,4 +1,4 @@
-use super::{debris::Litter, unit, PatchSize, Point, Seed, Soil, WoodyEvents};
+use super::{debris::Litter, unit, Genome, PatchSize, Point, Seed, Soil, WoodyEvents};
 
 // Only occupied cells are merged. Each worker can update an entire plant without
 // locks or modifying the light or resources seen by its neighbours that day.
@@ -75,6 +75,7 @@ pub(super) struct TreeDay {
     pub soil: SoilChanges,
     pub litter: Litter,
     pub seeds: Vec<Seed>,
+    pub sucker: Option<(Point, Genome, f32)>,
     pub events: WoodyEvents,
 }
 impl Default for TreeDay {
@@ -83,6 +84,7 @@ impl Default for TreeDay {
             soil: SoilChanges::default(),
             litter: Litter::EMPTY,
             seeds: Vec::new(),
+            sucker: None,
             events: WoodyEvents::default(),
         }
     }

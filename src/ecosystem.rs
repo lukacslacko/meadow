@@ -28,6 +28,7 @@ pub(super) struct Totals {
 struct Cover {
     shoots: u16,
     flowers: u16,
+    daisies: u16,
     canopy: f32,
     shade: f32,
 }
@@ -55,6 +56,7 @@ impl Census {
         let cell = &mut self.cover[p.cell as usize - first];
         cell.shoots += u16::from(p.kind == 0);
         cell.flowers += u16::from(p.kind != 0);
+        cell.daisies += u16::from(p.kind == 1);
         if p.stage == DORMANT {
             return;
         }
@@ -122,6 +124,7 @@ impl Region {
             *previous = tile.water;
             tile.shoots = c.shoots;
             tile.flowers = c.flowers;
+            tile.daisies = c.daisies;
             tile.shade = c.shade;
             tile.canopy = c.canopy;
             tile.obstruction = 0.;
@@ -170,7 +173,12 @@ impl Region {
             let crowd = if p.kind == 0 {
                 soil.shoots
             } else {
-                soil.flowers * 2
+                soil.flowers
+                    + if p.kind == 1 {
+                        soil.daisies
+                    } else {
+                        soil.flowers - soil.daisies
+                    }
             };
             let space = if p.kind == 0 { 8 } else { 3 };
             let mut make_seeds = 0;
@@ -198,6 +206,7 @@ impl Region {
                         p.biomass = 0.022;
                         soil.shoots += (p.kind == 0) as u16;
                         soil.flowers += (p.kind != 0) as u16;
+                        soil.daisies += u16::from(p.kind == 1);
                         self.totals.germinated += 1;
                     } else if p.phase_age > 260
                         && self.rng.next()
@@ -279,7 +288,12 @@ impl Region {
                     soil.nitrogen = (soil.nitrogen - p.height * supply * 0.00035).max(0.04);
                     let mass_target = p.height * if p.kind == 0 { 1.32 } else { 1.9 };
                     p.biomass += (mass_target - p.biomass).max(0.0) * 0.08 * supply;
-                    let old = p.age > if p.kind == 0 { 760 } else { 1020 };
+                    let old = p.age
+                        > match p.kind {
+                            0 => 760,
+                            1 => 1300,
+                            _ => 1020,
+                        };
                     if p.health <= 0.035
                         || (old && self.rng.next() < 0.005)
                         || self.rng.next() < 0.00042
@@ -336,22 +350,25 @@ impl Region {
                             p.change(GROWING);
                         }
                     }
-                    if p.kind == 0
-                        && matches!(p.stage, GROWING | HEADING | FLOWERING | SEEDING)
-                        && p.health > 0.68
-                        && crowd < 7
+                    if matches!(p.stage, GROWING | HEADING | FLOWERING | SEEDING) && p.health > 0.68
                     {
-                        clone = self.rng.next() < supply * (0.003 + p.genes[1] * 0.009);
+                        if p.kind == 0 && crowd < 7 {
+                            clone = self.rng.next() < supply * (0.003 + p.genes[1] * 0.009);
+                        } else if p.kind == 1 && p.age > 120 && p.biomass > 0.18 {
+                            // An established oxeye crown can feed a daughter rosette
+                            // from a short rhizome, including between flowering flushes.
+                            clone = self.rng.next() < supply * (0.0013 + 0.0020 * p.genes[1]);
+                        }
                     }
                 }
             }
             if clone {
-                let (dx, dz) = self.rng.disk(0.087);
+                let (dx, dz) = self.rng.disk(if p.kind == 1 { 0.19 } else { 0.087 });
                 let x = p.x + dx;
                 let z = p.z + dz;
                 if patch.contains(x, z) {
                     self.births.push(Birth {
-                        kind: 0,
+                        kind: p.kind,
                         x,
                         z,
                         genes: p.genes,

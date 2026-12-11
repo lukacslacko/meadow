@@ -4,7 +4,7 @@ mod ecosystem;
 mod snow;
 mod woody;
 
-use ecosystem::{Day, Region, REGION_ROWS};
+use ecosystem::{Birth, Day, Region, REGION_ROWS};
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -13,6 +13,7 @@ const CELL_SIZE: f32 = 0.12;
 const SMALL_CELL_COUNT: usize = 400;
 const TAU: f32 = core::f32::consts::TAU;
 const SUMMARY_SIZE: usize = 43;
+const SOW_BATCH: usize = 500;
 
 const SEED: u8 = 0;
 const SEEDLING: u8 = 1;
@@ -29,6 +30,8 @@ pub enum PatchSize {
     Small,
     Large,
     Woodland,
+    Meadow24,
+    Meadow36,
 }
 
 impl PatchSize {
@@ -37,6 +40,8 @@ impl PatchSize {
             Self::Small => 20,
             Self::Large => 50,
             Self::Woodland => 100,
+            Self::Meadow24 => 200,
+            Self::Meadow36 => 300,
         }
     }
 
@@ -52,6 +57,8 @@ impl PatchSize {
         match grid {
             20 => Self::Small,
             100 => Self::Woodland,
+            200 => Self::Meadow24,
+            300 => Self::Meadow36,
             _ => Self::Large,
         }
     }
@@ -68,14 +75,15 @@ impl PatchSize {
     }
 
     fn contains(self, x: f32, z: f32) -> bool {
+        self.inside_margin(x, z, 0.015)
+    }
+
+    fn inside_margin(self, x: f32, z: f32, margin: f32) -> bool {
         let half = self.half_width();
-        if x.abs() > half - 0.01 || z.abs() > half - 0.01 {
-            return false;
-        }
-        let inset = half - 0.12;
-        let u = (x.abs() - inset).max(0.0);
-        let v = (z.abs() - inset).max(0.0);
-        u * u + v * v < 0.105 * 0.105
+        let corner = half * 0.9;
+        let u = (x.abs() - corner).max(0.);
+        let v = (z.abs() - corner).max(0.);
+        u * u + v * v <= (half - corner - margin).powi(2)
     }
 }
 
@@ -145,7 +153,7 @@ struct Plant {
     age: u16,
     phase_age: u16,
     generation: u16,
-    cell: u16,
+    cell: u32,
     origin: u8,
     id: u32,
     parent: u32,
@@ -215,6 +223,7 @@ struct Soil {
     obstruction: f32,
     shoots: u16,
     flowers: u16,
+    daisies: u16,
     canopy: f32,
     snow: snow::Snowpack,
     snow_exposure: f32,
@@ -233,6 +242,7 @@ impl Soil {
         obstruction: 0.0,
         shoots: 0,
         flowers: 0,
+        daisies: 0,
         canopy: 0.0,
         snow: snow::Snowpack::EMPTY,
         snow_exposure: 1.0,
@@ -256,13 +266,45 @@ impl Conditions {
     };
 }
 
+// Display sampling never enters an ecological update or consumes its RNG.
+#[derive(Clone, Copy)]
+struct DisplayView {
+    x: f32,
+    z: f32,
+    selected: u32,
+}
+impl DisplayView {
+    const OVERVIEW: Self = Self {
+        x: f32::NAN,
+        z: f32::NAN,
+        selected: 0,
+    };
+    fn visible(self, x: f32, z: f32, id: u32, fraction: f32) -> bool {
+        if fraction >= 1. || id == self.selected {
+            return true;
+        }
+        let dist2 = (x - self.x).powi(2) + (z - self.z).powi(2);
+        let near = if dist2 < 36. {
+            unit((36. - dist2) / 24.)
+        } else {
+            0.
+        };
+        let hash = (id ^ (id >> 16)).wrapping_mul(0x7feb352d);
+        let hash = (hash ^ (hash >> 15)).wrapping_mul(0x846ca68b);
+        (((hash ^ (hash >> 16)) >> 8) as f32) < (fraction + near * (1. - fraction)) * 16_777_216.
+    }
+}
+
 pub struct World {
     patch: PatchSize,
     regions: Vec<Region>,
+    dispersal: Vec<Birth>,
     plant_count: usize,
     soil: Vec<Soil>,
     previous_water: Vec<f32>,
+    view: DisplayView,
     flowering: Vec<(usize, usize)>,
+    flower_patches: Vec<[Vec<usize>; 2]>,
     woody: woody::WoodyPlants,
     next_id: u32,
     rng: Rng,
@@ -295,10 +337,13 @@ impl World {
     const EMPTY: Self = Self {
         patch: PatchSize::Small,
         regions: Vec::new(),
+        dispersal: Vec::new(),
         plant_count: 0,
         soil: Vec::new(),
         previous_water: Vec::new(),
+        view: DisplayView::OVERVIEW,
         flowering: Vec::new(),
+        flower_patches: Vec::new(),
         woody: woody::WoodyPlants::EMPTY,
         next_id: 1,
         rng: Rng(1),
@@ -341,6 +386,7 @@ impl World {
 
     fn reset_ground(&mut self, seed: u32, litter: f32) {
         self.plant_count = 0;
+        self.view = DisplayView::OVERVIEW;
         for (index, region) in self.regions.iter_mut().enumerate() {
             region.reset(seed ^ (index as u32 + 1).wrapping_mul(0x9e37_79b9));
         }
@@ -393,17 +439,12 @@ impl World {
         self.woody.reset(seed, true, self.patch);
         let cells = self.patch.cells();
         let half = self.patch.half_width();
-        let grasses = if self.patch == PatchSize::Woodland {
-            1650
-        } else {
-            2450
-        };
+        let grasses = if self.patch.grid() >= 100 { 1650 } else { 2450 };
         for _ in 0..(grasses * cells / SMALL_CELL_COUNT) {
             let x = (self.rng.next() * 2.0 - 1.0) * half;
             let z = (self.rng.next() * 2.0 - 1.0) * half;
             let canopy = 0.79 + 0.14 * sine(x * 11.0 + z * 7.0) + 0.1 * sine(z * 12.0 - x * 4.0);
-            let under_canopy = self.patch == PatchSize::Woodland
-                && ((x + 0.25).hypot(z + 0.85) < 1.55 || (x - 2.85).hypot(z - 1.1) < 1.1);
+            let under_canopy = self.patch.grid() >= 100 && self.woody.sheltered_ground(x, z);
             if self.rng.next() < canopy * if under_canopy { 0.43 } else { 1.0 } {
                 self.initial(0, x, z);
             }
@@ -423,8 +464,8 @@ impl World {
                 self.initial_group(kind, x, z, count, 0.37);
             }
         } else {
-            let groups = if self.patch == PatchSize::Woodland {
-                70
+            let groups = if self.patch.grid() >= 100 {
+                70 * cells / 10_000
             } else {
                 32
             };
@@ -433,7 +474,7 @@ impl World {
                 let z = (self.rng.next() * 2.0 - 1.0) * (half - 0.28);
                 let count = 16 + (self.rng.next() * 22.0) as usize;
                 let radius = 0.28 + self.rng.next() * 0.36;
-                self.initial_group(1 + (i % 2), x, z, count, radius);
+                self.initial_group(1 + (i % 2) as u8, x, z, count, radius);
             }
         }
         for i in 0..(300 * cells / SMALL_CELL_COUNT) {
@@ -514,7 +555,10 @@ impl World {
         generation: u16,
         origin: u8,
     ) -> Option<(usize, usize)> {
-        if self.plant_count >= self.patch.capacity() || !self.patch.contains(x, z) {
+        // Leave room for one hand-sown batch even when natural seed rain has
+        // filled the patch. Sown plants compete normally once on the ground.
+        let limit = self.patch.capacity() + if origin == 2 { SOW_BATCH } else { 0 };
+        if self.plant_count >= limit || !self.patch.contains(x, z) {
             return None;
         }
         let cell = self.patch.cell(x, z);
@@ -524,7 +568,7 @@ impl World {
         plants.push(Plant {
             x,
             z,
-            cell: cell as u16,
+            cell: cell as u32,
             kind,
             stage,
             genes,
@@ -551,7 +595,7 @@ impl World {
         }
         let before = self.plant_count;
         let kind = kind.min(2);
-        let amount = amount.min(500);
+        let amount = amount.min(SOW_BATCH as u32);
         let placed = x.is_finite() && z.is_finite();
         let half = self.patch.half_width() - 0.05;
         for i in 0..amount {
@@ -637,15 +681,45 @@ impl World {
         if count == 0 {
             return;
         }
+        // Visiting insects often work several flowers of one species in the
+        // same stand. Build local forage patches only on suitable flying days.
+        let side = self.patch.grid().div_ceil(12);
+        self.flower_patches
+            .resize_with(side * side, Default::default);
+        for patch in &mut self.flower_patches {
+            for flowers in patch {
+                flowers.clear();
+            }
+        }
+        for (index, &(r, i)) in self.flowering.iter().enumerate() {
+            let p = &self.regions[r].plants[i];
+            let cell = p.cell as usize;
+            let bin = cell / self.patch.grid() / 12 * side + cell % self.patch.grid() / 12;
+            self.flower_patches[bin][p.kind as usize - 1].push(index);
+        }
         let area_ratio = self.patch.cells() as f32 / SMALL_CELL_COUNT as f32;
         let visitors = (self.conditions.bees * (2.8 * area_ratio) + self.rng.next()) as usize;
         for _ in 0..visitors {
             let mut previous = [None, None];
             let mut rose_pollen = None;
+            let mut last_patch: Option<(usize, usize, usize)> = None;
             let visits = 2 + (self.rng.next() * 8.0) as usize;
             for _ in 0..visits {
-                let choice = (self.rng.next() * count as f32) as usize;
+                let mut choice = (self.rng.next() * count as f32) as usize;
+                if choice < meadow {
+                    if let Some((bin, species, prior)) = last_patch {
+                        let group = &self.flower_patches[bin][species];
+                        if group.len() >= 2 && self.rng.next() < 0.72 {
+                            let mut slot = (self.rng.next() * (group.len() - 1) as f32) as usize;
+                            if group[slot] == prior {
+                                slot = group.len() - 1;
+                            }
+                            choice = group[slot];
+                        }
+                    }
+                }
                 if choice >= meadow {
+                    last_patch = None;
                     let ([x, y, z], pollinated) =
                         self.woody.visit(choice - meadow, &mut rose_pollen);
                     self.bee_visits += 1;
@@ -657,6 +731,12 @@ impl World {
                 let (region, plant) = self.flowering[choice];
                 let p = &mut self.regions[region].plants[plant];
                 let k = (p.kind - 1) as usize;
+                let cell = p.cell as usize;
+                last_patch = Some((
+                    cell / self.patch.grid() / 12 * side + cell % self.patch.grid() / 12,
+                    k,
+                    choice,
+                ));
                 if let Some((id, genes)) = previous[k] {
                     if p.id != id && !p.pollinated {
                         p.pollen = genes;
@@ -677,8 +757,15 @@ impl World {
         let cells = self.patch.cells();
         let half = self.patch.half_width();
         self.bird = false;
-        let flyby_chance = 0.125 * cells as f32 / SMALL_CELL_COUNT as f32;
-        if self.rain + self.snowfall < 6.0 && self.temp > 2.0 && self.rng.next() < flyby_chance {
+        if self.rain + self.snowfall >= 6.0 || self.temp <= 2.0 {
+            return;
+        }
+        let areas = cells.div_ceil(10_000);
+        let flyby_chance = 0.125 * cells as f32 / (areas * SMALL_CELL_COUNT) as f32;
+        for _ in 0..areas {
+            if self.rng.next() >= flyby_chance {
+                continue;
+            }
             let i = (self.rng.next() * cells as f32) as usize;
             if self.soil[i].worms > 0.035 {
                 self.soil[i].worms -= 0.024;
@@ -750,6 +837,7 @@ impl World {
         );
         self.germinated += rose_events.germinated;
         self.pollinations += rose_events.pollinated;
+        self.cloned += rose_events.cloned;
         self.fallen += rose_events.fallen;
         self.dead += rose_events.dead;
 
@@ -798,61 +886,94 @@ impl World {
     }
 
     fn commit_births(&mut self) {
-        for region in &self.regions {
+        let mut births = std::mem::take(&mut self.dispersal);
+        for region in &mut self.regions {
             self.germinated += region.totals.germinated;
             self.dead += region.totals.dead;
             self.fallen += region.totals.fallen;
             self.recycled += region.totals.recycled;
             self.plant_count -= region.totals.removed;
+            births.append(&mut region.births);
         }
-
-        // Merge cross-stripe seed and rhizome dispersal in a fixed order.
-        for index in 0..self.regions.len() {
-            if self.regions[index].births.is_empty() {
+        let capacity = self.patch.capacity();
+        let space = capacity.saturating_sub(self.plant_count);
+        if space > 0 && births.len() > space {
+            // At saturation, seeds and rhizomes from every strip get an equal
+            // chance, independent of which end of the field a worker updated.
+            for i in (1..births.len()).rev() {
+                let j = (self.rng.next() * (i + 1) as f32) as usize;
+                births.swap(i, j);
+            }
+        }
+        for birth in births.drain(..) {
+            if self.plant_count >= capacity {
+                break;
+            }
+            let cell = self.patch.cell(birth.x, birth.z);
+            if birth.clone
+                && (if birth.kind == 0 {
+                    self.soil[cell].shoots >= 7
+                } else {
+                    self.soil[cell].daisies > 0
+                        || self.soil[cell].flowers >= 2
+                        || self.soil[cell].obstruction > 0.50
+                })
+            {
                 continue;
             }
-            let mut births = std::mem::take(&mut self.regions[index].births);
-            for birth in births.drain(..) {
-                let cell = self.patch.cell(birth.x, birth.z);
-                if birth.clone && self.soil[cell].shoots >= 7 {
-                    continue;
-                }
-                let stage = if birth.clone { SEEDLING } else { AIRBORNE };
-                let child = self.spawn(
-                    birth.kind,
-                    stage,
-                    birth.x,
-                    birth.z,
-                    birth.genes,
-                    birth.parent,
-                    birth.generation,
-                    birth.clone as u8,
-                );
-                if let Some((region, index)) = child {
-                    if birth.clone {
-                        let plant = &mut self.regions[region].plants[index];
-                        plant.height = 0.018;
-                        plant.biomass = 0.026;
-                        self.regions[region]
-                            .record_clone(region * self.patch.grid() * REGION_ROWS, index);
-                        self.soil[cell].shoots += 1;
-                        self.cloned += 1;
-                    }
+            let stage = if birth.clone { SEEDLING } else { AIRBORNE };
+            let child = self.spawn(
+                birth.kind,
+                stage,
+                birth.x,
+                birth.z,
+                birth.genes,
+                birth.parent,
+                birth.generation,
+                birth.clone as u8,
+            );
+            if let Some((region, index)) = child {
+                if birth.clone {
+                    let plant = &mut self.regions[region].plants[index];
+                    plant.height = 0.018;
+                    plant.biomass = 0.026;
+                    self.regions[region]
+                        .record_clone(region * self.patch.grid() * REGION_ROWS, index);
+                    self.soil[cell].shoots += u16::from(birth.kind == 0);
+                    self.soil[cell].flowers += u16::from(birth.kind != 0);
+                    self.soil[cell].daisies += u16::from(birth.kind == 1);
+                    self.cloned += 1;
                 }
             }
-            self.regions[index].births = births;
         }
+        self.dispersal = births;
     }
 
     pub const PLANT_STRIDE: usize = 18;
     pub const SOIL_STRIDE: usize = 9;
 
     fn append_shrubs(&self, data: &mut Vec<f32>) {
-        self.woody.append(data);
+        self.woody.append_view(data, self.patch, self.view);
+    }
+
+    fn display_capacity(&self) -> usize {
+        if self.patch.grid() > 100 {
+            self.plant_count.min(165_000)
+        } else {
+            self.plant_count
+        }
     }
 
     fn append_plants(&self, data: &mut Vec<f32>) {
+        let fraction = if self.patch.grid() > 100 {
+            (118_000. / self.plant_count.max(1) as f32).min(1.)
+        } else {
+            1.
+        };
         for p in self.plants() {
+            if !self.view.visible(p.x, p.z, p.id, fraction) {
+                continue;
+            }
             data.extend_from_slice(&[
                 p.x,
                 p.z,
@@ -861,19 +982,19 @@ impl World {
                 p.stage as f32,
                 p.age as f32,
                 p.health,
-                p.id as f32,
+                (p.id & 0x00ff_ffff) as f32,
                 p.genes[0],
                 p.genes[1],
                 p.genes[2],
                 p.genes[3],
-                p.parent as f32,
+                (p.parent & 0x00ff_ffff) as f32,
                 p.generation as f32,
                 if p.stage == HEADING {
                     p.heading_progress()
                 } else {
                     p.development
                 },
-                p.origin as f32,
+                (u32::from(p.origin) | (p.id >> 24) << 2 | (p.parent >> 24) << 10) as f32,
                 p.biomass,
                 p.greenness,
             ]);
@@ -1246,6 +1367,122 @@ mod tests {
         assert!(juvenile.roots >= 3 && juvenile.branches >= 1);
     }
 
+    #[test]
+    fn large_meadows_keep_cell_scale_and_scattered_founders_and_can_start_bare() {
+        for size in [PatchSize::Meadow24, PatchSize::Meadow36] {
+            let mut world = World::new(size);
+            world.reset(87236419);
+            assert_eq!(PatchSize::from_grid(size.grid() as u32), size);
+            let plots = size.cells() / 10_000;
+            assert_eq!(world.woody.totals().plants, [plots; 3]);
+            assert!(world
+                .plants()
+                .all(|p| p.cell as usize == size.cell(p.x, p.z)));
+            world.reset_empty(44);
+            assert_eq!(world.plant_count, 0);
+            assert_eq!(world.woody.totals().plants, [0; 3]);
+            let edge = size.half_width() - 0.24;
+            assert!(!size.contains(edge, edge));
+            assert_eq!(world.sow(1, edge * 0.73, edge, 1, [0.5; 4]), 1);
+            world.advance(3);
+            let p = world.plants().next().unwrap();
+            assert_eq!(p.cell as usize, size.cell(edge * 0.73, edge));
+            if size == PatchSize::Meadow36 {
+                assert!(p.cell > u32::from(u16::MAX));
+            }
+        }
+    }
+
+    #[test]
+    fn oversubscribed_seed_rain_admits_seeds_from_both_ends_of_the_meadow() {
+        let mut world = World::new(PatchSize::Small);
+        world.reset_empty(103);
+        for _ in 0..world.patch.capacity() - 64 {
+            world.spawn(0, SEED, 0., 0., [0.5; 4], 0, 0, 0).unwrap();
+        }
+        for z in [-0.9, 0.9] {
+            let region = world.patch.cell(0., z) / (world.patch.grid() * REGION_ROWS);
+            for _ in 0..128 {
+                world.regions[region].births.push(Birth {
+                    kind: 1,
+                    x: 0.,
+                    z,
+                    genes: [0.5; 4],
+                    parent: 1,
+                    generation: 1,
+                    clone: false,
+                });
+            }
+        }
+        world.commit_births();
+        let north = world.plants().filter(|p| p.z < 0.).count();
+        let south = world.plants().filter(|p| p.z > 0.).count();
+        assert_eq!(north + south, 64);
+        assert!(north > 12 && south > 12);
+    }
+
+    #[test]
+    fn a_full_natural_seed_bank_can_receive_a_hand_sown_batch() {
+        let mut world = World::new(PatchSize::Small);
+        world.reset_empty(12);
+        for _ in 0..world.patch.capacity() {
+            world.spawn(0, SEED, 0., 0., [0.5; 4], 0, 0, 0).unwrap();
+        }
+        assert_eq!(world.sow(1, 0., 0., 35, [0.5; 4]), 35);
+        assert!(world.spawn(0, SEED, 0., 0., [0.5; 4], 0, 0, 0).is_none());
+        assert_eq!(world.sow(1, 0., 0., 500, [0.5; 4]), SOW_BATCH - 35);
+        assert_eq!(world.sow(1, 0., 0., 1, [0.5; 4]), 0);
+    }
+
+    #[test]
+    fn an_isolated_oxeye_can_form_a_daughter_rosette_without_pollen() {
+        let mut world = World::new(PatchSize::Small);
+        world.reset_empty(10682);
+        world.conditions.bees = 0.;
+        let (r, i) = world.spawn(1, GROWING, 0., 0., [0.6; 4], 0, 0, 0).unwrap();
+        let founder = &mut world.regions[r].plants[i];
+        founder.age = 350;
+        founder.height = 0.46;
+        founder.biomass = 0.76;
+        let id = founder.id;
+        for _ in 0..2000 {
+            world.advance(1);
+            if let Some(daughter) = world.plants().find(|p| p.parent == id && p.origin == 1) {
+                assert_eq!(daughter.kind, 1);
+                assert_eq!(daughter.genes, [0.6; 4]);
+                assert!(daughter.x.hypot(daughter.z) <= 0.195);
+                assert_eq!(world.pollinations, 0);
+                return;
+            }
+        }
+        panic!("no daughter rosette established");
+    }
+
+    #[test]
+    fn display_sampling_preserves_nearby_plants_and_exact_ids_after_sixteen_million_births() {
+        let mut world = World::new(PatchSize::Meadow36);
+        world.reset_empty(1);
+        world.next_id = 0x2812_4321;
+        let parent = 0x1800_6001;
+        world
+            .spawn(1, GROWING, 15., 15., [0.5; 4], parent, 2, 1)
+            .unwrap();
+        let mut packet = vec![];
+        world.append_plants(&mut packet);
+        let flags = packet[15] as u32;
+        assert_eq!(flags & 3, 1);
+        assert_eq!((packet[7] as u32) | ((flags >> 2) & 255) << 24, 0x2812_4321);
+        assert_eq!((packet[12] as u32) | (flags >> 10) << 24, parent);
+        let view = DisplayView {
+            x: 15.,
+            z: 15.,
+            selected: 1002,
+        };
+        assert!(view.visible(15., 15., 400, 0.));
+        assert!(view.visible(-15., -15., 1002, 0.));
+        assert!(!view.visible(-15., -15., 400, 0.));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn worker_count_does_not_change_the_simulation() {
@@ -1357,10 +1594,15 @@ mod wasm {
     }
 
     #[no_mangle]
+    pub extern "C" fn set_view(x: f32, z: f32, selected: u32) {
+        state().world.view = DisplayView { x, z, selected };
+    }
+    #[no_mangle]
     pub extern "C" fn snapshot() -> usize {
         let s = state();
         s.plants.clear();
-        s.plants.reserve(s.world.plant_count * World::PLANT_STRIDE);
+        s.plants
+            .reserve(s.world.display_capacity() * World::PLANT_STRIDE);
         s.world.append_plants(&mut s.plants);
         s.soil.clear();
         s.soil.reserve(s.world.soil.len() * World::SOIL_STRIDE);
@@ -1368,7 +1610,7 @@ mod wasm {
         s.shrubs.clear();
         s.world.append_shrubs(&mut s.shrubs);
         s.summary = s.world.summary();
-        s.world.plant_count
+        s.plants.len() / World::PLANT_STRIDE
     }
 
     #[no_mangle]

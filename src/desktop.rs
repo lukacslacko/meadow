@@ -138,17 +138,23 @@ pub unsafe extern "C" fn meadow_sow(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn meadow_set_view(engine: *mut MeadowEngine, x: f32, z: f32, selected: u32) {
+    (*engine).world.view = super::DisplayView { x, z, selected };
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn meadow_snapshot(engine: *mut MeadowEngine) -> MeadowSnapshot {
     let state = &mut *engine;
     let world = &state.world;
     let data = &mut state.snapshot;
     data.clear();
     data.reserve(
-        world.plant_count * World::PLANT_STRIDE
+        world.display_capacity() * World::PLANT_STRIDE
             + world.soil.len() * World::SOIL_STRIDE
             + SUMMARY_SIZE,
     );
     world.append_plants(data);
+    let plants = data.len() / World::PLANT_STRIDE;
     world.append_soil(data);
     let organ_start = data.len();
     world.append_shrubs(data);
@@ -157,7 +163,7 @@ pub unsafe extern "C" fn meadow_snapshot(engine: *mut MeadowEngine) -> MeadowSna
     MeadowSnapshot {
         data: data.as_ptr(),
         count: data.len(),
-        plants: world.plant_count,
+        plants,
         grid: world.patch.grid(),
         organs,
     }

@@ -94,7 +94,7 @@
             <dl>
               <div><dt>Seeds landed</dt><dd id="landed">—</dd></div>
               <div><dt>Seeds germinated</dt><dd id="germinated">—</dd></div>
-              <div><dt>Rhizome shoots</dt><dd id="clones">—</dd></div>
+              <div><dt>Clonal shoots</dt><dd id="clones">—</dd></div>
               <div><dt>Flowers pollinated</dt><dd id="pollinations">—</dd></div>
               <div><dt>Plants died</dt><dd id="deaths">—</dd></div>
               <div><dt>Worms taken by birds</dt><dd id="birds">—</dd></div>
@@ -165,6 +165,8 @@
     <div class="dialog-heading"><h2 id="reset-heading">Reset the patch?</h2><button class="scene-button icon-only" data-close aria-label="Close"><span data-icon="close"></span></button></div>
     <label class="field">Patch size
       <select id="patch-size">
+        <option value="300">36 × 36 m</option>
+        <option value="200">24 × 24 m</option>
         <option value="100" selected>12 × 12 m</option>
         <option value="50">6 × 6 m</option>
         <option value="20">2.4 × 2.4 m</option>
@@ -179,6 +181,6 @@
   </div>
 </dialog>
 <div class="toast" id="toast" role="status" hidden></div>
-<script type="module" src="./app.js?v=16"></script>
+<script type="module" src="./app.js?v=17"></script>
 </body>
 </html>

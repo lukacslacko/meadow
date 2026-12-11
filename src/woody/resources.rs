@@ -38,14 +38,41 @@ impl RootClaim {
             for t in [0.50, 0.91] {
                 let p = root.at(t);
                 if grid.patch.contains(p.x, p.z) {
-                    self.taps.push((grid.cell(p), uptake * 0.5));
-                    weight += uptake * 0.5;
+                    if root.tier == 2 {
+                        // Unresolved fine laterals at an absorbing tip straddle
+                        // nearby soil columns. Split the same uptake weight.
+                        let reach = (root.length * 0.60).min(0.18);
+                        let x = root.direction.z * reach;
+                        let z = -root.direction.x * reach;
+                        for side in [-1., 1.] {
+                            let sample = Point::new(p.x + side * x, p.y, p.z + side * z);
+                            if grid.patch.contains(sample.x, sample.z) {
+                                self.taps.push((grid.cell(sample), uptake * 0.25));
+                                weight += uptake * 0.25;
+                            }
+                        }
+                    } else {
+                        self.taps.push((grid.cell(p), uptake * 0.5));
+                        weight += uptake * 0.5;
+                    }
                 }
             }
         }
-        self.demand =
-            (0.60 + 1.7 * tree.top.y + 2.8 * tree.breadth2 + tree.foliage * 0.003 + weight * 0.12)
-                * (0.35 + activity * 0.65);
+        // Match demand to leaf area, cane spread and supporting wood.
+        // Each modeled yew needle has a much smaller area than a broad leaf.
+        let crown_demand = match tree.kind {
+            Kind::Plum => 0.60 + 1.7 * tree.top.y + 2.8 * tree.breadth2 + 0.003 * tree.foliage,
+            Kind::Rose => {
+                // Long, arching canes may enclose a large, almost empty crown.
+                // Transpiration follows current leaf area and stomatal closure.
+                let wood = 0.34 + 0.60 * tree.top.y + 0.52 * tree.breadth2;
+                let transpiration =
+                    tree.foliage * 0.017 * (0.55 + 0.45 * unit(tree.hydration / 0.48));
+                wood + transpiration
+            }
+            Kind::Yew => 0.30 + 0.76 * tree.top.y + 0.65 * tree.breadth2 + 0.00035 * tree.foliage,
+        };
+        self.demand = (crown_demand + weight * 0.12) * (0.35 + activity * 0.65);
         // A recently damaged root system can service only part of the canopy.
         self.demand = self.demand.max(0.03);
         let scale = (self.demand / weight.max(0.001)).min(4.8);
@@ -152,8 +179,14 @@ impl RootZone {
             let water = available.water / cells;
             let n = available.nitrogen / cells;
             let capacity = area * 9.0 * understory * cells / (WIDTH * WIDTH) as f32;
-            column.share.water = unit(water / 0.40) * (capacity / column.demand).min(1.);
-            column.share.nitrogen = unit(n / 0.49) * (capacity * 0.92 / column.demand).min(1.);
+            // Even below the column's extraction limit, intersecting fine
+            // roots encounter some of the same water and nutrient pockets.
+            let share = |capacity: f32| {
+                let pressure = column.demand / capacity;
+                (1. / (1. + 0.055 * pressure)).min(1. / pressure)
+            };
+            column.share.water = unit(water / 0.40) * share(capacity);
+            column.share.nitrogen = unit(n / 0.49) * share(capacity * 0.92);
             let water_taken = column.demand * column.share.water * (0.047 + 0.115 * activity);
             let n_taken = column.demand * column.share.nitrogen * (0.0018 + 0.0054 * activity);
             let w_fraction = unit(water_taken / available.water.max(0.00001));

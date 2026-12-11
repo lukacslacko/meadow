@@ -303,3 +303,86 @@ fn dead_seedling_roots_keep_their_location_and_return_mass() {
     let mass: f32 = ground.iter().map(|t| t.litter - Soil::BASE.litter).sum();
     assert!((mass - 0.02 * s.height).abs() < 0.00001);
 }
+
+#[test]
+fn successive_open_grown_plum_leaders_stay_upright_while_scaffolds_spread() {
+    let patch = PatchSize::Woodland;
+    let ground = vec![Soil::BASE; patch.cells()];
+    let mut sky = Canopies::EMPTY;
+    sky.rebuild(patch, &[]);
+    let climate = weather();
+    let site = Site {
+        soil: &ground,
+        patch,
+        climate: &climate,
+        canopies: &sky,
+        solids: &WoodSpace::EMPTY,
+    };
+    let mut seedling = recruit(91, Point::default());
+    seedling.height = 0.41;
+    let mut tree = WoodyPlant::from_seedling(&seedling, 73415);
+    let mut day = TreeDay::default();
+    let mut leaders = 0;
+    for _ in 0..6000 {
+        let old = tree.leader;
+        tree.advance(
+            &site,
+            Supply {
+                water: 0.90,
+                nitrogen: 0.92,
+            },
+            &mut day,
+        );
+        tree.measure_crown();
+        if old != tree.leader && tree.twigs[tree.leader].parent == Some(old) {
+            let dir = tree.twigs[tree.leader].direction;
+            assert!(dir.y > 0.98, "open-sky leader points upward");
+            leaders += 1;
+            if leaders == 5 {
+                break;
+            }
+        }
+    }
+    assert_eq!(leaders, 5);
+    assert!(tree
+        .twigs
+        .iter()
+        .any(|a| a.tier == 1 && a.direction.y < 0.75 && a.length > 0.15));
+}
+
+#[test]
+fn a_rose_can_draw_on_its_rootstock_through_a_lean_season_then_fail_in_drought() {
+    let patch = PatchSize::Large;
+    let ground = vec![Soil::BASE; patch.cells()];
+    let mut sky = Canopies::EMPTY;
+    sky.rebuild(patch, &[]);
+    let climate = weather();
+    let site = Site {
+        soil: &ground,
+        patch,
+        climate: &climate,
+        canopies: &sky,
+        solids: &WoodSpace::EMPTY,
+    };
+    let mut rose = WoodyPlant::new(3, Kind::Rose, Point::default(), [0.55; 4], 730, true);
+    rose.reserves = 0.96;
+    let limited = Supply {
+        water: 0.42,
+        nitrogen: 0.10,
+    };
+    let mut day = TreeDay::default();
+    for _ in 0..180 {
+        rose.advance(&site, limited, &mut day);
+        rose.measure_crown();
+    }
+    assert_eq!(rose.dead_days, 0);
+    assert!(rose.reserves < 0.70);
+    for _ in 0..365 {
+        rose.advance(&site, Supply::default(), &mut day);
+        if rose.dead_days > 0 {
+            return;
+        }
+        rose.measure_crown();
+    }
+    panic!("the rose survived a year of warm weather without water or nitrogen");
+}

@@ -15,7 +15,7 @@ fn parameter(value: Option<String>, default: usize, max: usize) -> Option<usize>
 
 fn main() -> ExitCode {
     const USAGE: &str =
-        "Usage: benchmark [years: 1–1000] [patches: 1–1024] [small|large|woodland] [threads per patch]";
+        "Usage: benchmark [years: 1–1000] [patches: 1–1024] [small|large|woodland|24m|36m] [threads per patch]";
     let cores = thread::available_parallelism().map_or(1, usize::from);
     let mut args = env::args().skip(1);
     let (Some(years), Some(trials)) = (
@@ -28,6 +28,8 @@ fn main() -> ExitCode {
     let patch_size = match args.next().as_deref() {
         None | Some("small") => PatchSize::Small,
         Some("large") => PatchSize::Large,
+        Some("24m") => PatchSize::Meadow24,
+        Some("36m") => PatchSize::Meadow36,
         Some("woodland") => PatchSize::Woodland,
         _ => {
             eprintln!("{USAGE}");

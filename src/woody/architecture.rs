@@ -15,7 +15,7 @@ pub(super) fn crown(
             0.,
             0,
             rng.next() * TAU,
-            0.992,
+            0.9992,
             0.59 * stature,
             0.007,
             false,
@@ -28,7 +28,7 @@ pub(super) fn crown(
             0.0,
             0,
             rng.next() * TAU,
-            0.993,
+            0.9987,
             3.72 * stature,
             0.185,
             grown,
@@ -58,7 +58,7 @@ pub(super) fn crown(
                 2,
                 turn,
                 if i == 2 {
-                    0.91
+                    0.988
                 } else {
                     0.55 + rng.next() * 0.31
                 },

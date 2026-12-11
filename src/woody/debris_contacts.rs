@@ -95,6 +95,7 @@ impl WoodContacts {
         bucket_cells(line, self.side, self.half).any(|index| self.disturbed[index])
     }
 
+    #[cfg(test)]
     pub fn place(&mut self, line: WoodLine) -> [Point; 2] {
         let ends = self.rest(line);
         self.register(WoodLine { ends, ..line });
@@ -189,6 +190,28 @@ fn support_from_wood(
         return;
     }
 
+    // Scan the actual cut faces of two nearly aligned logs. Capsule end
+    // caps would stack consecutive trunk sections even when they only abut.
+    let (ux, uz) = (b.x - a.x, b.z - a.z);
+    let (vx, vz) = (d.x - c.x, d.z - c.z);
+    let other_length = vx.hypot(vz);
+    if length > 0.001 && other_length > 0.001 {
+        let cross = (ux * vz - uz * vx).abs() / (length * other_length);
+        if cross < 0.25 {
+            let t0 = line.projection(c);
+            let t1 = line.projection(d);
+            let near = |p: Point, q: Point| (p.x - q.x).abs() + (p.z - q.z).abs() < 0.002;
+            if (near(a, c) || near(a, d)) && t0.max(t1) < 0.002
+                || (near(b, c) || near(b, d)) && t0.min(t1) > 0.998
+            {
+                return;
+            }
+            let reach = lower.radius * cross / length;
+            if t0.min(t1) >= 1. + reach - 0.0001 || t0.max(t1) <= 0.0001 - reach {
+                return;
+            }
+        }
+    }
     let mut add_contact = |t| {
         let p = line.at(t);
         let u = lower.projected(p);

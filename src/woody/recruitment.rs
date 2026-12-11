@@ -6,6 +6,7 @@ pub(super) struct Seedling {
     pub pos: Point,
     pub genes: Genome,
     pub age: u16,
+    pub sucker: bool,
     pub height: f32,
     pub water: f32,
     pub reserves: f32,
@@ -31,6 +32,7 @@ impl Seedling {
             pos,
             genes,
             age: 0,
+            sucker: false,
             height: 0.027,
             water: 0.58,
             reserves: 0.46,
@@ -45,11 +47,13 @@ impl Seedling {
         }
     }
 
+    pub fn stem_direction(&self) -> Point {
+        let lean = if self.kind == Kind::Plum { 0.040 } else { 0.13 };
+        Point::new(lean * self.root_dirs[0].x, 1., lean * self.root_dirs[0].z)
+    }
+
     pub fn tip(&self) -> Point {
-        self.pos.offset(
-            Point::new(0.13 * self.root_dirs[0].x, 1., 0.13 * self.root_dirs[0].z),
-            self.height,
-        )
+        self.pos.offset(self.stem_direction(), self.height)
     }
 
     pub fn root_tips(&self) -> [Point; 3] {
@@ -140,7 +144,14 @@ impl Seedling {
             0.0,
             self.pos,
             self.pos,
-            [1.0, self.age as f32, self.water, 0.0, 0.0, 0.0],
+            [
+                if self.sucker { 2. } else { 1. },
+                self.age as f32,
+                self.water,
+                0.0,
+                0.0,
+                0.0,
+            ],
             self.kind,
         );
         let crown_row = out.len() - super::STRIDE;

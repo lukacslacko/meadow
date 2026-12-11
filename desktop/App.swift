@@ -81,6 +81,9 @@ final class EngineBridge: NSObject, WKScriptMessageHandlerWithReply {
                   threads > 0, meadow_set_threads(engine, threads) else { return nil }
             return ["threads": meadow_threads(engine), "available": meadow_available_threads(engine)]
         case "snapshot":
+            let x = (payload["x"] as? Double).map(Float.init) ?? .nan
+            let z = (payload["z"] as? Double).map(Float.init) ?? .nan
+            meadow_set_view(engine, x, z, payload["selected"] as? UInt32 ?? 0)
             let snapshot = meadow_snapshot(engine)
             guard let pointer = snapshot.data else { return nil }
             let bytes = Data(bytes: pointer, count: snapshot.count * MemoryLayout<Float>.stride)
@@ -93,7 +96,7 @@ final class EngineBridge: NSObject, WKScriptMessageHandlerWithReply {
             guard let values = payload["values"] as? [Double], values.count == 4,
                   values.allSatisfy(\.isFinite) else { return nil }
             if command == "reset" {
-                guard let grid = payload["grid"] as? UInt32, [20, 50, 100].contains(grid),
+                guard let grid = payload["grid"] as? UInt32, [20, 50, 100, 200, 300].contains(grid),
                       let empty = payload["empty"] as? Bool else { return nil }
                 meadow_conditions(engine, Float(values[0]), Float(values[1]), Float(values[2]), Float(values[3]))
                 meadow_reset(engine, grid, empty)

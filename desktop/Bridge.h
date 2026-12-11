@@ -22,4 +22,5 @@ void meadow_conditions(MeadowEngine *engine, float rain, float sun, float temper
 void meadow_advance(MeadowEngine *engine, uint32_t days);
 size_t meadow_sow(MeadowEngine *engine, uint32_t kind, float x, float z, uint32_t count,
                   float drought, float growth, float height, float pigment);
+void meadow_set_view(MeadowEngine *engine, float x, float z, uint32_t selected);
 MeadowSnapshot meadow_snapshot(MeadowEngine *engine);

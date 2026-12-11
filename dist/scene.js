@@ -1,8 +1,8 @@
 import * as T from './vendor/three.module.min.js';
-import { MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=16';
-import { SnowCover, Snowfall } from './snow.js?v=16';
+import { plantId, plantOrigin, plantParent, MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=17';
+import { SnowCover, Snowfall } from './snow.js?v=17';
 import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=12';
-import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, taperedWood, mossTuft } from './woody-model.js?v=16';
+import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, taperedWood, mossTuft } from './woody-model.js?v=17';
 import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=12';
 
 const SIZE = 2.4;
@@ -258,6 +258,30 @@ function blade(height, width, curve, direction, originX, originZ, leafKind = 0, 
   return meshGeometry(p, c, ix);
 }
 
+function oxeyeRosette() {
+  const positions = [], colors = [], indices = [];
+  for (let leaf = 0; leaf < 6; leaf++) {
+    const yaw = leaf * 2.4, length = .55 + .38 * hash(leaf + 47);
+    const start = positions.length / 3;
+    for (let row = 0; row <= 6; row++) {
+      const t = row / 6;
+      const width = length * (.018 + .19 * Math.sin(Math.PI * t) * t) * (row % 2 ? .88 : 1);
+      const y = length * (.30 * Math.sin(t * 2.7) + .10 * t);
+      for (const j of [-1, 0, 1]) {
+        positions.push(length*t*Math.cos(yaw) - j*width*Math.sin(yaw), y + .08*width*Math.abs(j),
+          length*t*Math.sin(yaw) + j*width*Math.cos(yaw));
+        const shade = .53 + .27*t + (j === 0 ? .13 : 0);
+        colors.push(shade*.83, shade, shade*.64);
+      }
+      if (row < 6) for (let k=0; k<2; k++) {
+        const a=start+row*3+k;
+        indices.push(a,a+1,a+3,a+1,a+4,a+3);
+      }
+    }
+  }
+  return meshGeometry(positions, colors, indices);
+}
+
 function grassGeo(index, segments = 7) {
   const rng = randomSource(737 + index * 38);
   const dest = { p: [], c: [] };
@@ -464,7 +488,7 @@ function groundScatter(parent, scale) {
     attr.setXYZ(i, x * f, y * f, z * f);
   }
   stone.computeVertexNormals();
-  const area = scale * scale;
+  const area = Math.min(25, scale * scale);
   const pebbleCount = Math.ceil(1250 * area);
   const mulch = instanced(parent, stone, new T.MeshStandardMaterial({ roughness: 0.98 }), pebbleCount, false);
   const color = new T.Color();
@@ -659,7 +683,8 @@ export class MeadowScene {
     this.heads = [daisyHead(), cloverHead()].map(geo => instanced(this.vegetation, geo, botanical, MAX_PLANTS));
     this.buds = instanced(this.vegetation, new T.IcosahedronGeometry(1, 1),
       new T.MeshStandardMaterial({ color: '#d4bd8c', roughness: 0.89 }), MAX_PLANTS);
-    this.plantMeshes = [...this.grass, this.grassCulm, this.grassSheath, this.grassSeed, ...this.stems, ...this.heads, this.buds];
+    this.rosettes = instanced(this.vegetation, oxeyeRosette(), botanical, 3000);
+    this.plantMeshes = [this.rosettes, ...this.grass, this.grassCulm, this.grassSheath, this.grassSeed, ...this.stems, ...this.heads, this.buds];
     this.air = instanced(this.surface, new T.IcosahedronGeometry(1, 0),
       new T.MeshStandardMaterial({ color: '#e5bd68', roughness: 0.73 }), 260, false);
 
@@ -726,6 +751,8 @@ export class MeadowScene {
       needle: instanced(this.surface, needle, bareLeaf, 6000, false),
       fruit: instanced(this.surface, plums, fruitSkin, 800, false),
     };
+    for (const mesh of [...this.plantMeshes, ...Object.values(this.groundDebris),
+      ...Object.values(this.fallingDebris), ...Object.values(this.deadwoodLife)]) mesh.userData.growInstances = true;
     this.debrisStarts = new Map();
     this.fallingPieces = [];
     this.hasMovingDebris = false;
@@ -836,11 +863,18 @@ export class MeadowScene {
     this.updateCamera();
   }
 
+  detailCenter() {
+    if (this.view === 'walk') return this.walk;
+    return this.scale / this.zoom <= 3.6 ? this.center : null;
+  }
+
   updateCamera() {
     const aspect = this.size.x / this.size.y;
     const walking = this.view === 'walk';
     const fov = walking ? walkFov : orbitFov;
-    if (this.camera.aspect !== aspect || this.camera.fov !== fov) {
+    const far = Math.max(100, this.scale * Math.max(12, 12 / aspect));
+    if (this.camera.aspect !== aspect || this.camera.fov !== fov || this.camera.far !== far) {
+      this.camera.far = far;
       this.camera.aspect = aspect;
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
@@ -1147,7 +1181,7 @@ export class MeadowScene {
       if (this.vector.z < -1 || this.vector.z > 1) continue;
       const dist = Math.hypot((this.vector.x - pointer.x) * box.width / 2, (this.vector.y - pointer.y) * box.height / 2);
       const score = dist - (flower ? 8 : 0) + this.vector.z * 3;
-      if (score < best) { best = score; nearest = d[i + 7]; }
+      if (score < best) { best = score; nearest = plantId(d, i); }
     }
     for (let i = 0; i < this.shrubs.length; i += SHRUB_STRIDE) {
       const r = this.shrubs;
@@ -1194,7 +1228,7 @@ export class MeadowScene {
     this.mark.visible = false;
     if (id === null || this.view === 'soil') return;
     for (let i = 0; i < this.data.length; i += STRIDE) {
-      if (this.data[i + 7] !== id) continue;
+      if (plantId(this.data, i) !== id) continue;
       const x = this.data[i], z = this.data[i + 1];
       this.mark.position.set(x, this.heightAt(x, z) + 0.015, z);
       this.mark.visible = true;
@@ -1225,7 +1259,7 @@ export class MeadowScene {
       if (d[i] !== id || d[i + 1] >= ROSE_PART.leafLitter) continue;
       if (d[i + 1] === ROSE_PART.crown) {
         crown = [d[i + 2], d[i + 4]];
-        seedling = d[i + 8] === WOODY_SEEDLING;
+        seedling = d[i + 8] !== 0;
       }
       height = Math.max(height, d[i + 3], d[i + 6]);
     }
@@ -1288,11 +1322,13 @@ export class MeadowScene {
     const greenStem = new T.Color('#94ab68');
     const ripeningStem = new T.Color('#c1ad6b');
     const greenHead = new T.Color('#8eaf57');
+    const focus = this.detailCenter();
+    const clumpWidth = this.grid > 100 ? Math.min(2.25, Math.sqrt((summary[6] + summary[7] + summary[8]) / 82000)) : 1;
     for (let a = 0; a < plants.length; a += STRIDE) {
       const x = plants[a], z = plants[a + 1];
       const h = plants[a + 2];
       const kind = plants[a + 3], stage = plants[a + 4];
-      const health = plants[a + 6], id = plants[a + 7];
+      const health = plants[a + 6], id = plantId(plants, a);
       const look = hash(id);
       if (stage === 7) {
         newAir.add(id);
@@ -1311,9 +1347,15 @@ export class MeadowScene {
       color.offsetHSL((pigment - .5) * .11 + (look - .5) * .034, (look - .5) * .15, (look - .5) * .14);
       tint.copy(dryFoliage).multiplyScalar(.58 + look * .65);
       color.lerp(tint, state);
+      if (kind === 1 && (stage === 1 || stage === 6 || stage === 2 && h < .13)) {
+        const radius = (.035 + Math.min(.070, h * .65)) * (.78 + look * .36);
+        this.put(this.rosettes, color, pose(x, y + .004, z, radius, radius, radius, 0, r));
+        continue;
+      }
       if (kind === 0 || stage === 1) {
         const mesh = this.grass[id % 4];
-        const s = h * (0.62 + look * .40);
+        const distant = focus ? T.MathUtils.smoothstep((x - focus.x) ** 2 + (z - focus.z) ** 2, 12, 36) : 1;
+        const s = h * (0.62 + look * .40) * (1 + distant * Math.max(0, clumpWidth - 1));
         this.put(mesh, color, pose(x, y, z, s, h, s, 0, r, 0));
         if (kind === 0 && (stage === PLANT_HEADING || stage === 3 || stage === 4)) {
           const heading = stage === PLANT_HEADING ? plants[a + 14] : 1;
@@ -1644,17 +1686,20 @@ export class MeadowScene {
       const x = data[i + offset], z = data[i + offset + 2];
       return new T.Vector3(x, data[i + offset + 1] + this.heightAt(x, z), z);
     };
-    const base = start(2), tip = start(5);
-    const landingBase = new T.Vector3(...settledBase);
-    const landing = new T.Vector3(...settledTip).sub(landingBase);
-    const initial = tip.sub(base);
-    const length = T.MathUtils.lerp(initial.length(), landing.length(), progress);
-    initial.normalize();
-    landing.normalize();
-    const rotation = new T.Quaternion().setFromUnitVectors(initial, landing);
-    const direction = initial.applyQuaternion(new T.Quaternion().slerp(rotation, progress));
-    base.lerp(landingBase, progress);
-    const end = base.clone().addScaledVector(direction, length);
+    const yaw = data[i + 11], pitch = data[i + 12];
+    const hinge = new T.Vector3(Math.sin(yaw), 0, -Math.cos(yaw));
+    // Interpolate each point along the shared arc about the fracture. This
+    // keeps bud-scar joints together as a multi-year trunk rotates to ground.
+    const arc = (origin, target) => {
+      const chord = new T.Vector3(...target).sub(origin);
+      if (Math.abs(pitch) < .001) return origin.addScaledVector(chord, progress);
+      const along = hinge.dot(chord);
+      chord.addScaledVector(hinge, -along).applyAxisAngle(hinge, (progress - 1) * pitch / 2);
+      const fraction = Math.sin(progress * pitch / 2) / Math.sin(pitch / 2);
+      return origin.addScaledVector(chord, fraction).addScaledVector(hinge, along * progress);
+    };
+    const base = arc(start(2), settledBase), end = arc(start(5), settledTip);
+    const direction = end.clone().sub(base).normalize();
 
     // While the axis rotates, keep the lower end above the terrain. At rest
     // both endpoints come from the simulation's terrain and wood contacts.
@@ -1673,7 +1718,7 @@ export class MeadowScene {
       const leaf = this.shrubs[i + 1] === ROSE_PART.leafLitter;
       const wood = this.shrubs[i + 1] === ROSE_PART.woodLitter;
       const duration = leaf ? .73 + .51 * hash(this.shrubs[i + 13])
-        : wood ? .61 + Math.min(.57, this.shrubs[i + 8] * 3.0) : .66;
+        : wood ? .96 : .66;
       const progress = T.MathUtils.clamp((time - start) / duration, 0, 1);
       this.drawDebris(this.fallingDebris, i, progress ** (leaf ? 1.25 : 1.85));
       this.hasMovingDebris ||= progress < 1;
@@ -1736,10 +1781,10 @@ export class MeadowScene {
     const stems = new Map();
     const d = this.data;
     for (let a = 0; a < d.length; a += STRIDE) {
-      if (d[a + 4] > 0 && d[a + 4] < 5) stems.set(d[a + 7], a);
+      if (d[a + 4] > 0 && d[a + 4] < 5) stems.set(plantId(d, a), a);
     }
     for (const [id, a] of stems) {
-      const parent = d[a + 15] === 1 ? stems.get(d[a + 12]) : undefined;
+      const parent = plantOrigin(d, a) === 1 ? stems.get(plantParent(d, a)) : undefined;
       const look = hash(id * 5);
       if (look > .19 && parent === undefined) continue;
       const x = d[a], z = d[a + 1];
@@ -1766,7 +1811,7 @@ export class MeadowScene {
     this.worms.count = 0;
     for (let i = 0; i < grid * grid; i++) {
       const abundance = this.soil[i * SOIL_STRIDE + 4];
-      if (hash(i + 1569) > abundance * .42) continue;
+      if (hash(i + 1569) > abundance * .42 * Math.min(1, 25000 / (grid * grid))) continue;
       const x = (i % grid + .5) * .12 - this.half;
       const z = (Math.floor(i / grid) + .5) * .12 - this.half;
       const s = .66 + hash(i * 9) * .35;
