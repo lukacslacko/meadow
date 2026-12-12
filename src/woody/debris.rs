@@ -141,8 +141,7 @@ impl Litter {
 
     pub fn leaf(
         &mut self,
-        owner: u32,
-        species: Kind,
+        (owner, species): (u32, Kind),
         point: Point,
         size: f32,
         patch: PatchSize,
@@ -335,15 +334,17 @@ impl Litter {
                 piece.lose_mass(tile, decay_activity(tile, temperature) * rate)
             });
         };
+        // Avoid dispatching an almost empty leaf layer to the entire pool.
+        let distribute = parallel && self.ground_litter.iter().map(Vec::len).sum::<usize>() >= 4800;
         #[cfg(not(target_arch = "wasm32"))]
-        if parallel {
+        if distribute {
             self.ground_litter
                 .par_iter_mut()
                 .zip(soil.par_chunks_mut(span))
                 .enumerate()
                 .for_each(update);
         }
-        if !parallel {
+        if !distribute {
             self.ground_litter
                 .iter_mut()
                 .zip(soil.chunks_mut(span))

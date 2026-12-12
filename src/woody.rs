@@ -13,7 +13,7 @@ mod space;
 mod stand_tests;
 mod wood_decay;
 use debris::{decay_activity, wood_mass, wood_rate, FallenAxis, Litter};
-use effects::{SoilChanges, TreeDay};
+use effects::{LeafEffect, SoilChanges, TreeDay};
 use moss::BarkMoss;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -460,20 +460,40 @@ impl WoodyPlants {
         self.litter.advance(patch, soil, &climate, parallel);
         self.radicles
             .retain_mut(|r| r.decay(soil, climate.temperature));
-        self.litter.settle(patch);
-        self.solids.rebuild(patch, &self.plants, &self.litter);
-        self.canopies.rebuild(patch, &self.plants);
-        self.resources.allocate(
-            patch,
-            &self.plants,
-            &self.seedlings,
-            soil,
-            &climate,
-            parallel,
-        );
+        // Finding support under fallen timber does not change today's water
+        // or root demand. Overlap it with allocation on resettling days.
+        let mut contacts = || {
+            self.litter.settle(patch);
+            self.solids.rebuild(patch, &self.plants, &self.litter);
+        };
+        let mut resources = || {
+            self.canopies.rebuild(patch, &self.plants);
+            self.resources.allocate(
+                patch,
+                &self.plants,
+                &self.seedlings,
+                soil,
+                &climate,
+                parallel,
+            );
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let overlap = parallel && self.plants.len() >= 8;
+        #[cfg(target_arch = "wasm32")]
+        let overlap = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        if overlap {
+            rayon::join(&mut contacts, &mut resources);
+        }
+        if !overlap {
+            contacts();
+            resources();
+        }
         self.outputs
             .resize_with(self.plants.len(), TreeDay::default);
         let site = Site {
+            #[cfg(not(target_arch = "wasm32"))]
+            parallel,
             soil,
             patch,
             climate: &climate,
@@ -753,7 +773,7 @@ impl WoodyPlants {
                     id,
                     3.0,
                     p,
-                    p,
+                    rose.twigs[leaf.node.axis].at(leaf.node.t),
                     [
                         rose.kind.leaf_size() * leaf.size,
                         leaf.age as f32,
@@ -777,7 +797,7 @@ impl WoodyPlants {
                     id,
                     4.0,
                     p,
-                    p,
+                    rose.twigs[flower.node.axis].at(flower.node.t),
                     [
                         if rose.kind == Kind::Plum {
                             0.033
@@ -800,7 +820,7 @@ impl WoodyPlants {
                     id,
                     5.0,
                     p,
-                    p,
+                    rose.twigs[hip.node.axis].at(hip.node.t),
                     [
                         if rose.kind == Kind::Plum {
                             0.031
@@ -841,6 +861,8 @@ fn row(
 }
 
 struct Site<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
+    parallel: bool,
     soil: &'a [Soil],
     patch: PatchSize,
     climate: &'a Climate,
@@ -1095,7 +1117,7 @@ impl WoodyPlant {
         }
         self.age = self.age.saturating_add(1);
         self.advance_roots(site, uptake, &mut out.soil);
-        out.events.pollinated = self.advance_shoots(site, &mut out.soil, &mut out.litter);
+        out.events.pollinated = self.advance_shoots(site, out);
         let senescence = match self.kind {
             Kind::Rose => 23_000.,
             Kind::Plum => 21_000. + 9200. * self.genes[0],
@@ -1120,8 +1142,7 @@ impl WoodyPlant {
             for leaf in &mut self.leaves {
                 leaf.drop(
                     &self.twigs,
-                    self.id,
-                    self.kind,
+                    (self.id, self.kind),
                     &mut out.litter,
                     patch,
                     climate.wind,
@@ -1387,8 +1408,7 @@ impl WoodyPlant {
                 if self.twigs[leaf.node.axis].broken {
                     leaf.drop(
                         &self.twigs,
-                        self.id,
-                        self.kind,
+                        (self.id, self.kind),
                         litter,
                         patch,
                         climate.wind,
@@ -1402,12 +1422,9 @@ impl WoodyPlant {
         struck
     }
 
-    fn advance_shoots(
-        &mut self,
-        site: &Site,
-        effects: &mut SoilChanges,
-        litter: &mut Litter,
-    ) -> u32 {
+    fn advance_shoots(&mut self, site: &Site, out: &mut TreeDay) -> u32 {
+        let effects = &mut out.soil;
+        let litter = &mut out.litter;
         self.advance_branches(site, effects, litter);
         let Site {
             soil,
@@ -1424,12 +1441,14 @@ impl WoodyPlant {
             0.64 * unit((5.0 - climate.temperature) / 8.0)
                 + 0.36 * unit((10.6 - climate.daylight) / 3.3)
         };
-        for leaf in &mut self.leaves {
+        let solar = unit((climate.daylight - 8.2) / 7.6);
+        let drought = if self.kind == Kind::Yew { 0.235 } else { 0.34 };
+        let water_stress = 0.63 * unit((drought - water) / drought);
+        let grow = |leaf: &mut Leaf| {
             let axis = &self.twigs[leaf.node.axis];
             if leaf.size == 0.0 && axis.dead {
-                continue;
+                return LeafEffect::None;
             }
-            let position = leaf.node.at(&self.twigs);
             let above_old_trunk = self.kind != Kind::Plum
                 || axis.tip_bud
                 || axis.age < 760
@@ -1440,8 +1459,15 @@ impl WoodyPlant {
                 && self.stress < 125.0
                 && climate.temperature > 5.0 + leaf.threshold * 4.0
                 && climate.daylight > 9.1;
-            if wants_leaf && chill < 0.38 {
-                let light = exposure(soil, patch, position, climate.sunlight) * self.crown_light;
+            let flush = wants_leaf && chill < 0.38;
+            if !flush && leaf.size == 0.0 {
+                return LeafEffect::None;
+            }
+            let position = leaf.node.at(&self.twigs);
+            let cell = patch.cell(position.x, position.z);
+            if flush {
+                let light =
+                    exposure_at(&soil[cell], position.y, climate.sunlight) * self.crown_light;
                 let light = if self.kind == Kind::Yew {
                     light.sqrt()
                 } else {
@@ -1452,43 +1478,91 @@ impl WoodyPlant {
             }
             leaf.age = leaf.age.saturating_add(u16::from(leaf.size > 0.06));
             if leaf.size == 0.0 {
-                continue;
+                return LeafEffect::None;
             }
             let life = if self.kind == Kind::Yew {
                 560.0 + leaf.threshold * 980.0
             } else {
                 136.0 + leaf.threshold * 125.0
             };
-            let drought = if self.kind == Kind::Yew { 0.235 } else { 0.34 };
             let senescence = chill
                 + if above_old_trunk { 0.0 } else { 0.54 }
-                + 0.63 * unit((drought - water) / drought)
+                + water_stress
                 + 0.56 * unit((leaf.age as f32 - life) / 42.0)
                 + if axis.dead { 1.0 } else { 0.0 };
             leaf.greenness = unit(leaf.greenness - senescence * 0.095);
             if leaf.greenness < 0.22 + 0.12 * leaf.threshold || axis.broken {
-                leaf.drop(
-                    &self.twigs,
-                    self.id,
-                    self.kind,
-                    litter,
-                    patch,
-                    climate.wind,
-                    &mut self.rng,
-                );
+                return LeafEffect::Shed;
             }
             if leaf.size > 0.04 {
                 let strength = leaf.size
                     * (0.13 + 0.14 * leaf.greenness)
                     * if self.kind == Kind::Yew { 0.25 } else { 1.0 };
-                let solar = unit((climate.daylight - 8.2) / 7.6);
                 let shadow = Point::new(
                     position.x + position.y * (4.6 - solar) / (3.8 + 2.3 * solar),
                     position.y,
                     position.z - position.y * (3.35 - 0.7 * solar) / (3.8 + 2.3 * solar),
                 );
-                effects.shade(patch, position, strength * 0.75);
-                effects.shade(patch, shadow, strength * 0.55);
+                LeafEffect::Shade {
+                    ground: if patch.contains(position.x, position.z) {
+                        cell as u32
+                    } else {
+                        u32::MAX
+                    },
+                    shadow: if patch.contains(shadow.x, shadow.z) {
+                        patch.cell(shadow.x, shadow.z) as u32
+                    } else {
+                        u32::MAX
+                    },
+                    height: position.y,
+                    strength,
+                }
+            } else {
+                LeafEffect::None
+            }
+        };
+        let mut apply = |leaf: &mut Leaf, effect: LeafEffect| match effect {
+            LeafEffect::None => (),
+            LeafEffect::Shed => leaf.drop(
+                &self.twigs,
+                (self.id, self.kind),
+                litter,
+                patch,
+                climate.wind,
+                &mut self.rng,
+            ),
+            LeafEffect::Shade {
+                ground,
+                shadow,
+                height,
+                strength,
+            } => {
+                effects.shade(ground, height, strength * 0.75);
+                effects.shade(shadow, height, strength * 0.55);
+            }
+        };
+
+        // Split the biggest crowns across workers. Commit in leaf order so a
+        // different thread count cannot change shade sums or litter dispersal.
+        #[cfg(not(target_arch = "wasm32"))]
+        let split = site.parallel && self.leaves.len() >= 3072;
+        #[cfg(target_arch = "wasm32")]
+        let split = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        if split {
+            self.leaves
+                .par_iter_mut()
+                .with_min_len(768)
+                .map(grow)
+                .collect_into_vec(&mut out.canopy);
+            for (leaf, &effect) in self.leaves.iter_mut().zip(&out.canopy) {
+                apply(leaf, effect);
+            }
+        }
+        if !split {
+            for leaf in &mut self.leaves {
+                let effect = grow(leaf);
+                apply(leaf, effect);
             }
         }
         if self.kind == Kind::Plum {
@@ -1739,15 +1813,14 @@ impl Leaf {
     fn drop(
         &mut self,
         axes: &[Axis],
-        owner: u32,
-        kind: Kind,
+        source: (u32, Kind),
         litter: &mut Litter,
         patch: PatchSize,
         wind: f32,
         rng: &mut Rng,
     ) {
         if self.size > 0.0 {
-            litter.leaf(owner, kind, self.node.at(axes), self.size, patch, wind, rng);
+            litter.leaf(source, self.node.at(axes), self.size, patch, wind, rng);
         }
         self.size = 0.0;
         self.age = 0;
@@ -1955,8 +2028,11 @@ impl Axis {
 }
 
 fn exposure(soil: &[Soil], patch: PatchSize, pos: Point, sunlight: f32) -> f32 {
-    let ground = &soil[patch.cell(pos.x, pos.z)];
-    let overlap = unit((ground.canopy - pos.y + 0.09) * 2.4);
+    exposure_at(&soil[patch.cell(pos.x, pos.z)], pos.y, sunlight)
+}
+
+fn exposure_at(ground: &Soil, height: f32, sunlight: f32) -> f32 {
+    let overlap = unit((ground.canopy - height + 0.09) * 2.4);
     unit(sunlight * 1.45 * (1.0 - overlap * ground.shade.min(0.89) * 0.62))
 }
 

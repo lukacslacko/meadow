@@ -124,7 +124,11 @@ impl WoodSpace {
                     }
                     let [left, right] = s.ends;
                     let reach = s.radius.max(s.tip) + radius;
-                    if a.x.min(b.x) > left.x.max(right.x) + reach
+                    // Conservative vertical rejection before sampling the terrain
+                    // at both ends. Within the patch relief is below 8 cm.
+                    if a.y.min(b.y) > left.y.max(right.y) + s.depth + radius + 0.08
+                        && a.x.abs().max(a.z.abs()).max(b.x.abs()).max(b.z.abs()) <= self.half
+                        || a.x.min(b.x) > left.x.max(right.x) + reach
                         || a.x.max(b.x) < left.x.min(right.x) - reach
                         || a.z.min(b.z) > left.z.max(right.z) + reach
                         || a.z.max(b.z) < left.z.min(right.z) - reach

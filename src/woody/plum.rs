@@ -297,14 +297,17 @@ pub(super) fn sector_loss(axis: &Axis, tree: &WoodyPlant, site: &Site) -> f32 {
     if axis.tier == 0 && axis.parent.is_none() {
         return 0.;
     }
-    let exposure = exposure(site.soil, site.patch, axis.tip, site.climate.sunlight)
-        * site.canopies.light(axis.tip, tree.id);
-    let inner = unit(1. - axis.tip.y / (tree.twigs[tree.leader].tip.y + 0.30));
-    let shade = (1. - exposure) * (0.25 + 0.75 * inner);
     let drought = unit((0.51 - tree.hydration) / 0.44);
     let wood_age = f32::from(axis.age) / 365.;
     let spur = axis.tier >= 2 && axis.tip_bud;
     let aged = unit((wood_age - if spur { 3. } else { 11. }) / if spur { 5. } else { 18. });
+    if aged == 0. && drought == 0. {
+        return 0.;
+    }
+    let exposure = exposure(site.soil, site.patch, axis.tip, site.climate.sunlight)
+        * site.canopies.light(axis.tip, tree.id);
+    let inner = unit(1. - axis.tip.y / (tree.twigs[tree.leader].tip.y + 0.30));
+    let shade = (1. - exposure) * (0.25 + 0.75 * inner);
     let stress =
         aged * (0.00016 + 0.00053 * shade) + drought * drought * (0.00007 + 0.00040 * shade);
     let framework = if axis.tier == 0 {

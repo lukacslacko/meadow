@@ -145,13 +145,26 @@ impl Region {
             self.totals.recycled += recycle(soil, first_cell + offset, grid, cells, warmth, day);
         }
 
+        let short_days = unit((11.5 - day.daylight) / 3.0);
+        let wake_light = unit(day.daylight / 11.0);
+        let flowering_day = unit((day.daylight - 8.6) / 4.5);
+        let exposure = 1.1 + 1.3 * day.wind * day.wind + 0.13 * day.rain + 0.24 * day.snowfall;
         let before = self.plants.len();
         self.census.clear(soil.len());
         let mut retained = 0;
         self.plants.retain_mut(|p| {
             p.age = p.age.saturating_add(1);
             p.phase_age = p.phase_age.saturating_add(1);
+            if p.stage == AIRBORNE {
+                p.change(SEED);
+                self.totals.fallen += 1;
+                retained += 1;
+                return true;
+            }
             let soil = &mut soil[p.cell as usize - first_cell];
+            if p.stalk_cm != 0 && p.weathering < u8::MAX {
+                p.weather_stalk(exposure, soil.snow.depth());
+            }
             let drought = 0.27 - p.genes[0] * 0.15;
             let water = unit((soil.water - drought * 0.75) / 0.32)
                 * (1.0 - (soil.water - 0.86).max(0.0) * 3.0);
@@ -159,35 +172,40 @@ impl Region {
             let shade = soil.shade * unit((soil.canopy - p.height + 0.05) * 4.2);
             let light = unit(day.sun * desired_light * (1.0 - 0.58 * shade));
             let mut local_temp = day.temp + 1.8 * (light - 0.66) + 1.5 * (0.48 - soil.water);
-            let burial = unit(soil.snow.depth() / (0.026 + p.height * 0.80));
-            local_temp *= 1.0 - 0.86 * burial;
-            let warmth = unit((local_temp - 2.0) / 15.0)
-                * (1.0 - unit((local_temp - (28.0 + p.genes[0] * 6.0)) / 16.0));
-            let food = unit(soil.nitrogen * 1.22 + 0.34);
-            let supply = water
-                * food
-                * light
-                * (1.0 - 0.96 * burial)
-                * warmth
-                * (1.0 - 0.60 * soil.obstruction);
-            let crowd = if p.kind == 0 {
-                soil.shoots
+            let burial = if soil.snow.depth() > 0. {
+                unit(soil.snow.depth() / (0.026 + p.height * 0.80))
             } else {
-                soil.flowers
-                    + if p.kind == 1 {
-                        soil.daisies
-                    } else {
-                        soil.flowers - soil.daisies
-                    }
+                0.
+            };
+            local_temp *= 1.0 - 0.86 * burial;
+            let warmth = || {
+                unit((local_temp - 2.0) / 15.0)
+                    * (1.0 - unit((local_temp - (28.0 + p.genes[0] * 6.0)) / 16.0))
+            };
+            // Dry litter, dormant crowns and most seeds do not draw
+            // nutrients. Evaluate the cell's changing supply only on demand.
+            let supply = |warmth: f32| {
+                let food = unit(soil.nitrogen * 1.22 + 0.34);
+                water
+                    * food
+                    * light
+                    * (1.0 - 0.96 * burial)
+                    * warmth
+                    * (1.0 - 0.60 * soil.obstruction)
+            };
+            let crowd = || {
+                if p.kind == 0 {
+                    soil.shoots
+                } else if p.kind == 1 {
+                    soil.flowers + soil.daisies
+                } else {
+                    soil.flowers + (soil.flowers - soil.daisies)
+                }
             };
             let space = if p.kind == 0 { 8 } else { 3 };
             let mut make_seeds = 0;
             let mut clone = false;
             match p.stage {
-                AIRBORNE => {
-                    p.change(SEED);
-                    self.totals.fallen += 1;
-                }
                 SEED => {
                     let base_temp = if p.kind == 0 { 4.0 } else { 6.5 };
                     let wet_warmth =
@@ -196,10 +214,10 @@ impl Region {
                         (p.development + wet_warmth - 0.22 * unit((0.24 - water) / 0.24)).max(0.0);
                     let readiness = if p.kind == 0 { 4.0 } else { 7.0 } + 5.0 * (1.0 - p.genes[1]);
                     if p.development > readiness
-                        && crowd < space
+                        && crowd() < space
                         && water > 0.27
                         && self.rng.next()
-                            < supply * (0.10 + p.genes[1] * 0.17) * (1.0 - shade * 0.76)
+                            < supply(warmth()) * (0.10 + p.genes[1] * 0.17) * (1.0 - shade * 0.76)
                     {
                         p.change(SEEDLING);
                         p.height = 0.015;
@@ -213,12 +231,15 @@ impl Region {
                             < (if p.kind == 0 { 0.011 } else { 0.0025 })
                                 + (p.age > 1900) as u8 as f32 * 0.03
                     {
-                        p.id = 0;
+                        return false;
+                    } else {
+                        retained += 1;
+                        return true;
                     }
                 }
                 DRY => {
                     let decay = 0.003
-                        + warmth
+                        + warmth()
                             * soil.water
                             * (0.008
                                 + soil.fungi * 0.029
@@ -231,11 +252,13 @@ impl Region {
                     p.height *= 1.0 - decay * 0.55;
                     if p.biomass < 0.012 {
                         soil.litter += p.biomass;
-                        p.id = 0;
+                        return false;
                     }
+                    retained += 1;
+                    return true;
                 }
                 DORMANT => {
-                    let wake = unit((local_temp - 5.0) / 12.0) * water * unit(day.daylight / 11.0);
+                    let wake = unit((local_temp - 5.0) / 12.0) * water * wake_light;
                     p.development = (p.development + wake - 0.12).max(0.0);
                     p.cold_load *= 0.86;
                     p.greenness += (0.18 + 0.30 * wake - p.greenness) * 0.09;
@@ -260,15 +283,17 @@ impl Region {
                     }
                 }
                 _ => {
-                    let short_days = unit((11.5 - day.daylight) / 3.0);
+                    let crowd = crowd();
+                    let warmth = warmth();
+                    let supply = supply(warmth);
                     let chill = unit((6.0 + 2.0 * short_days - local_temp) / 7.0);
                     p.cold_load = p.cold_load * 0.88 + chill;
                     let dormancy = if p.kind == 0 { 3.0 } else { 3.8 } + 3.4 * p.genes[1];
                     let dry_stress = unit((0.32 - water) / 0.32);
                     let heat_stress = unit((local_temp - 30.0 - 5.0 * p.genes[0]) / 7.0);
                     let crowd_stress = unit((crowd as f32 - (space + 3) as f32) / 5.0);
-                    let frost = unit((-3.0 - local_temp) / 8.0)
-                        * (1.0 - 0.55 * unit(p.cold_load / dormancy));
+                    let cold = unit(p.cold_load / dormancy);
+                    let frost = unit((-3.0 - local_temp) / 8.0) * (1.0 - 0.55 * cold);
                     let low_light = unit((0.24 - light) / 0.24) * warmth;
                     let maintenance = 0.0028
                         + 0.018 * soil.obstruction
@@ -280,8 +305,7 @@ impl Region {
                             - maintenance
                             - (p.stage == SEEDLING && shade > 0.68) as u8 as f32 * 0.009,
                     );
-                    let green_target =
-                        1.0 - 0.64 * unit(p.cold_load / dormancy) - 0.48 * dry_stress;
+                    let green_target = 1.0 - 0.64 * cold - 0.48 * dry_stress;
                     p.greenness += (unit(green_target) - p.greenness) * 0.14;
                     let target = mature_height(p.kind, p.genes[2]);
                     p.height += (target - p.height) * supply * (0.026 + p.genes[1] * 0.061);
@@ -312,7 +336,7 @@ impl Region {
                         p.change(GROWING);
                     } else if p.stage == GROWING {
                         p.development += supply;
-                        let flowering_light = unit((day.daylight - 8.6) / 4.5) * light;
+                        let flowering_light = flowering_day * light;
                         if p.height > target * 0.69
                             && p.development > if p.kind == 0 { 13.0 } else { 18.0 }
                             && self.rng.next()
@@ -407,9 +431,6 @@ impl Region {
                     generation: p.generation.saturating_add(1),
                     clone: false,
                 });
-            }
-            if p.id == 0 {
-                return false;
             }
             self.census.record(first_cell, retained, p);
             retained += 1;

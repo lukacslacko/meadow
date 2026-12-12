@@ -152,6 +152,9 @@ struct Plant {
     stage: u8,
     age: u16,
     phase_age: u16,
+    // Remains of the last inflorescence, independent of the living rosette.
+    stalk_cm: u8,
+    weathering: u8,
     generation: u16,
     cell: u32,
     origin: u8,
@@ -176,6 +179,8 @@ impl Plant {
         stage: SEED,
         age: 0,
         phase_age: 0,
+        stalk_cm: 0,
+        weathering: 0,
         generation: 0,
         cell: 0,
         origin: 0,
@@ -194,9 +199,25 @@ impl Plant {
     }
 
     fn change(&mut self, stage: u8) {
+        if self.kind != 0 {
+            if stage == FLOWERING {
+                self.stalk_cm = 0;
+                self.weathering = 0;
+            } else if matches!(self.stage, FLOWERING | SEEDING) && stage != SEEDING {
+                self.stalk_cm = (100. * self.height).round() as u8;
+                self.weathering = 0;
+            }
+        }
         self.stage = stage;
         self.phase_age = 0;
         self.development = 0.0;
+    }
+
+    fn weather_stalk(&mut self, exposure: f32, depth: f32) {
+        let load = unit(100. * depth / f32::from(self.stalk_cm));
+        let fragility = (self.id.wrapping_mul(2654435761) >> 24) as f32 / 255.;
+        let wear = (exposure + 4. * load) * (0.78 + 0.9 * fragility);
+        self.weathering = self.weathering.saturating_add((wear as u8).max(1));
     }
 
     fn heading_progress(&self) -> f32 {
@@ -787,8 +808,10 @@ impl World {
 
     fn update_ecosystem(&mut self, parallel: bool) {
         let span = self.patch.grid() * REGION_ROWS;
+        // A small cover copy costs less than waking the entire pool.
+        let distribute = parallel && self.patch.grid() > 100;
         #[cfg(not(target_arch = "wasm32"))]
-        if parallel {
+        if distribute {
             self.regions
                 .par_iter_mut()
                 .zip(self.soil.par_chunks_mut(span))
@@ -798,7 +821,7 @@ impl World {
                     region.prepare_ground(i * span, soil, water)
                 });
         }
-        if !parallel {
+        if !distribute {
             for (i, ((region, soil), water)) in self
                 .regions
                 .iter_mut()
@@ -991,6 +1014,9 @@ impl World {
                 p.generation as f32,
                 if p.stage == HEADING {
                     p.heading_progress()
+                } else if p.kind != 0 && matches!(p.stage, DRY | DORMANT) {
+                    // Reuse the development channel while the crown is resting.
+                    f32::from(u16::from_be_bytes([p.stalk_cm, p.weathering]))
                 } else {
                     p.development
                 },
@@ -1099,6 +1125,31 @@ fn mature_height(kind: u8, height_gene: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spent_stalk_survives_regrowth_and_weathers_under_snow() {
+        let mut daisy = Plant {
+            kind: 1,
+            id: 71,
+            stage: SEEDING,
+            height: 0.47,
+            ..Plant::EMPTY
+        };
+        daisy.change(GROWING);
+        daisy.height = 0.12;
+        daisy.change(DORMANT);
+        assert_eq!(daisy.stalk_cm, 47);
+        let mut exposed = daisy;
+        for _ in 0..14 {
+            daisy.weather_stalk(1.2, 0.);
+            exposed.weather_stalk(2.1, 0.28);
+        }
+        assert!(exposed.weathering > daisy.weathering);
+        assert_eq!(daisy.height, 0.12);
+        daisy.change(GROWING);
+        daisy.change(FLOWERING);
+        assert_eq!((daisy.stalk_cm, daisy.weathering), (0, 0));
+    }
 
     fn phenology_for_date(day: u32) -> Vec<(u32, u8, u32, u32)> {
         let mut world = World::new(PatchSize::Small);

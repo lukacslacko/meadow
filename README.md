@@ -8,6 +8,8 @@ Grass grows a flowering stem with a swollen leaf sheath around the developing he
 
 Oxeye daisies overwinter as perennial crowns. A well-fed crown can send out a short rhizome and establish a daughter rosette in nearby ground. Visiting bees tend to move between nearby flowers of the same species, allowing daisies and clover to set seed even when one is much less abundant. [Kew oxeye daisy profile](https://growwild.kew.org/plants/oxeye-daisy)
 
+Daisies and clover retain the height of their last flowering stem separately from the living crown. Wind, rain, snowfall, burial and individual differences affect how rapidly the stem weathers. The renderer uses that wear to bend stems, shed seed heads and leave short broken stalks.
+
 ## Snow
 
 Precipitation falls as snow below freezing and can mix with rain just above it. Snow accumulates on the ground, settles, and melts as the temperature rises. Sunny spots clear earlier than shaded ones, and meltwater adds to local soil moisture. The weather tooltip reports snowfall in water-equivalent millimeters and average snow depth. In **Soil** view, click a spot to read its snow depth. The model uses approximate daily melt rates. [USGS snow and melt model](https://pubs.usgs.gov/sir/2008/5006/pdf/SIR2008-5006.pdf#page=103)
@@ -16,7 +18,11 @@ Precipitation falls as snow below freezing and can mix with rain just above it. 
 
 **Orbit** gives an outside perspective view. Drag to orbit, scroll to move the camera closer or farther away, and click a plant to inspect it. **Soil** shows the subsurface map.
 
-Choose **Walk** for an eye-level view. Use **WASD**, the arrow keys, or the on-screen arrows to move. Drag or use **Shift + arrow keys** to look around. The camera follows the ground inside the patch. Switch back to **Orbit** to return to your previous outside viewpoint. The reset-camera button resets the current view.
+Choose **Walk** for an eye-level view. Use **WASD**, the arrow keys, or the on-screen arrows to move. Drag or use **Shift + arrow keys** to look around. Press **C** or choose **Crouch** to lower the camera to 51 cm and focus on the foreground. Repeat to stand up. The camera follows the ground inside the patch. Switch back to **Orbit** to return to your previous outside viewpoint. The reset-camera button resets the current view.
+
+Walk uses generated summer and winter panoramas of the foothills outside the simulated patch. Light, cloud and snow change their appearance. The hills are scenery. The view inside the patch uses the live plant and soil data. On devices with floating-point colour buffers, Walk uses perspective depth for selective focus.
+
+The generated plum bark texture, small twigs, sprays of leaf blades and snow on upper branches add visual detail. Each spray follows one simulated leaf through growth and shedding. The extra blades and branch dusting do not add simulated biomass or water. Orbit and Walk switch to simpler meshes for distant grass and flower heads.
 
 ## Plum, moss, and yew
 
@@ -52,7 +58,7 @@ Moss grows on moist wood. Fungal colonization helps break wood down, and the sim
 
 Unzip the macOS download and open **Meadow Simulator.app** on an Apple Silicon Mac running macOS 14 or later. The app runs locally. Its web view draws the 3D scene and the simulation runs as native Rust in the macOS process.
 
-Choose **Jump ahead** to set the CPU thread count. The app defaults to all available CPU cores. Independent soil strips, herb populations, woody plants, and ground litter can advance concurrently. Workers finish each simulated day together so that the next day starts with consistent light, water, seeds, and fallen wood. The GPU draws the scene. The benchmark below times the native simulation with drawing and progress updates excluded.
+Choose **Jump ahead** to set the CPU thread count. The app defaults to all available CPU cores. Independent soil strips, herb populations, woody plants, and ground litter can advance concurrently. Large crowns divide leaf growth among workers, then accumulate shade and dropped leaves in their original order. Fallen wood can settle while roots compete for resources. Workers finish each simulated day together so that the next day starts with consistent light, water, seeds, and fallen wood. The GPU draws the scene. The benchmark below times the native simulation with drawing and progress updates excluded.
 
 To build the app on a Mac with Rust and the Xcode command-line tools, run `bash desktop/build.sh`. The default output is `target/Meadow Simulator.app`.
 
@@ -68,6 +74,8 @@ cargo build --release --lib --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/meadow_sim.wasm dist/meadow.wasm
 ```
 
+Run the Rust tests with `cargo test --release --all-targets`. After building the browser model, use Node.js 22.7 or later to run `node tests/meadow.mjs` for geometry, organ attachments, winter stalks and jump cancellation.
+
 The native benchmark accepts years, patch count, patch size, and threads per patch. With no arguments it runs one small patch per available core for 100 years. These commands compare a single thread with all available cores on the same 12 × 12 m patch.
 
 ```sh
@@ -75,7 +83,14 @@ cargo run --release --bin benchmark -- 100 1 woodland 1
 cargo run --release --bin benchmark -- 100 1 woodland
 ```
 
-Use `24m` or `36m` in place of `woodland` to benchmark a larger patch. On a 12-core Apple M2 Pro, version 1.9 took 50 seconds to advance the default 12 × 12 m patch by 100 years with 12 workers. Version 1.8 took 240 seconds with the same starting seed (87236419) and worker count. This comparison includes both the engine changes and the different stand that develops under the new growth model.
+Use `24m` or `36m` in place of `woodland` to benchmark a larger patch. In a paired release benchmark on a 12-core Apple M2 Pro with seed 87236419 and 12 workers, 100 years on the 12 m patch took 67.86 s in version 1.10 and 58.66 s in 1.11. The final population counts matched. On larger patches, four runs per build in alternating order gave these median times.
+
+| Patch | Simulated years | 1.10 | 1.11 |
+| --- | ---: | ---: | ---: |
+| 24 × 24 m | 5 | 7.13 s | 6.67 s |
+| 36 × 36 m | 2 | 5.69 s | 5.53 s |
+
+The 36 m timings overlapped across runs. The small difference there may be noise.
 
 ## Model
 

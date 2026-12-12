@@ -1,4 +1,4 @@
-import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE, SUMMARY_SIZE } from './model-layout.js?v=17';
+import { PLANT_STRIDE, SOIL_STRIDE, SHRUB_STRIDE, SUMMARY_SIZE } from './model-layout.js?v=18';
 const INITIAL_SEED = 87236419;
 
 let sim;
@@ -15,10 +15,19 @@ function snapshot(ticked = false) {
   postMessage({ type: 'snapshot', grid, plants, soil, shrubs, summary, ticked }, [plants.buffer, soil.buffer, shrubs.buffer, summary.buffer]);
 }
 
+function clearJob() {
+  job?.channel.port1.close();
+  job?.channel.port2.close();
+  job = null;
+}
+
 function jump() {
   if (!job) return;
   const start = performance.now();
-  const step = sim.grid_width() > 20 ? 12 : 60;
+  // Yield to Stop and condition changes between batches. Posting to a port
+  // avoids the cumulative delay from a long chain of nested browser timers.
+  const step = job.batch;
+  const from = job.done;
   do {
     const batch = Math.min(job.target - job.done, step);
     sim.advance(batch);
@@ -26,7 +35,7 @@ function jump() {
   } while (job.done < job.target && performance.now() - start < 25);
   if (job.done === job.target) {
     const { done } = job;
-    job = null;
+    clearJob();
     snapshot(true);
     postMessage({ type: 'jump-done', days: done, stopped: false });
   } else {
@@ -34,13 +43,15 @@ function jump() {
       postMessage({ type: 'progress', days: job.done, target: job.target });
       job.reported = performance.now();
     }
-    setTimeout(jump, 0);
+    const ms = Math.max(1, performance.now() - start);
+    job.batch = Math.max(1, Math.min(128, Math.round((job.done - from) * 26 / ms)));
+    job.channel.port2.postMessage(null);
   }
 }
 
 async function load() {
   try {
-    const response = await fetch('./meadow.wasm?v=17');
+    const response = await fetch('./meadow.wasm?v=18');
     if (!response.ok) throw new Error(`WebAssembly HTTP ${response.status}`);
     const module = await WebAssembly.instantiate(await response.arrayBuffer());
     sim = module.instance.exports;
@@ -72,7 +83,7 @@ onmessage = ({ data }) => {
         }
         break;
       case 'reset':
-        job = null;
+        clearJob();
         sim.set_conditions(...data.values);
         sim.reset(INITIAL_SEED, data.grid, Number(data.empty));
         snapshot();
@@ -87,13 +98,15 @@ onmessage = ({ data }) => {
       }
       case 'jump':
         if (job) break;
-        job = { done: 0, target: data.days, reported: 0 };
+        job = { done: 0, target: data.days, reported: 0, channel: new MessageChannel(),
+          batch: sim.grid_width() > 100 ? 1 : 8 };
+        job.channel.port1.onmessage = jump;
         jump();
         break;
       case 'stop':
         if (job) {
           const { done } = job;
-          job = null;
+          clearJob();
           snapshot(true);
           postMessage({ type: 'jump-done', days: done, stopped: true });
         }
@@ -102,7 +115,7 @@ onmessage = ({ data }) => {
         break;
     }
   } catch (error) {
-    job = null;
+    clearJob();
     postMessage({ type: 'error', detail: error.message });
   }
 };

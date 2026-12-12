@@ -1,5 +1,5 @@
 import * as T from './vendor/three.module.min.js';
-import { SNOW_DEPTH, SOIL_STRIDE } from './model-layout.js?v=17';
+import { SNOW_DEPTH, SOIL_STRIDE } from './model-layout.js?v=18';
 
 const maximumFlakes = 4200;
 
@@ -134,4 +134,30 @@ export class Snowfall extends T.Points {
     uniforms.ceiling.value = walking ? 3.6 : 2.25;
     uniforms.pixels.value = pixelRatio;
   }
+}
+
+// A dusting on exposed, upward facing surfaces. This visual layer follows
+// the snowpack and thaw, without counting a second store of meltwater.
+export function catchSnow(material, load) {
+  const compile = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  material.onBeforeCompile = (shader, renderer) => {
+    compile.call(material, shader, renderer);
+    shader.uniforms.surfaceSnow = load;
+    shader.vertexShader = 'varying vec3 weatherPosition;\n' + shader.vertexShader.replace(
+      '#include <project_vertex>', `#include <project_vertex>
+        weatherPosition = (modelMatrix * instanceMatrix * vec4(transformed,1.)).xyz;`);
+    shader.fragmentShader = 'varying vec3 weatherPosition; uniform float surfaceSnow;\n' +
+      shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+        #include <normal_fragment_maps>
+        if (surfaceSnow > .01) {
+          float top = dot(normal, viewMatrix[1].xyz);
+          float irregular = sin(dot(weatherPosition,vec3(-23.,32.,14.))) *
+                            cos(dot(weatherPosition,vec3(46.,-15.,-17.)));
+          float cover = smoothstep(.98 - .60 * surfaceSnow, 1.14 - .54 * surfaceSnow,
+                                   top + .23 * irregular);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.77,.85,.94), cover * min(1., surfaceSnow*2.));
+        }`);
+  };
+  material.customProgramCacheKey = () => key + '-snow';
 }

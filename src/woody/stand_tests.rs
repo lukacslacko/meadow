@@ -52,6 +52,8 @@ fn a_seedling_keeps_its_leader_and_acquires_laterals_before_moss() {
     spectrum.rebuild(patch, &[]);
     let climate = weather();
     let site = Site {
+        #[cfg(not(target_arch = "wasm32"))]
+        parallel: false,
         patch,
         soil: &ground,
         climate: &climate,
@@ -245,6 +247,8 @@ fn a_lost_plum_leader_releases_a_lateral_and_sector_damage_responds_to_drought()
     overhead.rebuild(patch, &[]);
     let climate = weather();
     let site = Site {
+        #[cfg(not(target_arch = "wasm32"))]
+        parallel: false,
         soil: &ground,
         climate: &climate,
         patch,
@@ -312,6 +316,8 @@ fn successive_open_grown_plum_leaders_stay_upright_while_scaffolds_spread() {
     sky.rebuild(patch, &[]);
     let climate = weather();
     let site = Site {
+        #[cfg(not(target_arch = "wasm32"))]
+        parallel: false,
         soil: &ground,
         patch,
         climate: &climate,
@@ -358,6 +364,8 @@ fn a_rose_can_draw_on_its_rootstock_through_a_lean_season_then_fail_in_drought()
     sky.rebuild(patch, &[]);
     let climate = weather();
     let site = Site {
+        #[cfg(not(target_arch = "wasm32"))]
+        parallel: false,
         soil: &ground,
         patch,
         climate: &climate,

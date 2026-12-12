@@ -1,8 +1,10 @@
 import * as T from './vendor/three.module.min.js';
-import { plantId, plantOrigin, plantParent, MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=17';
-import { SnowCover, Snowfall } from './snow.js?v=17';
+import { plantId, plantOrigin, plantParent, MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, WOOD_FIELDS } from './model-layout.js?v=18';
+import { Landscape, WalkLens } from './landscape.js?v=18';
+import { flowerStem, spentHead, grassPanicle } from './field-model.js?v=18';
+import { SnowCover, Snowfall, catchSnow } from './snow.js?v=18';
 import { roseLeaf, roseFlower, roseHip } from './rose-model.js?v=12';
-import { simpleLeaf, plumBlossom, plumFruit, plumTrunk, taperedWood, mossTuft } from './woody-model.js?v=17';
+import { yewSpray, simpleLeaf, plumSpray, plumSpur, plumBend, plumBlossom, plumFruit, plumTrunk, taperedWood, mossTuft } from './woody-model.js?v=18';
 import { fallenWoodGeometry, bracketGeometry, littleMushroomGeometry } from './deadwood-model.js?v=12';
 
 const SIZE = 2.4;
@@ -20,12 +22,12 @@ const walkDirections = {
   KeyW: 'forward', ArrowUp: 'forward', KeyS: 'back', ArrowDown: 'back',
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
 };
-const livingFoliage = new T.Color('#708a3e');
-const dryFoliage = new T.Color('#ae864b');
+const livingFoliage = new T.Color('#86a447');
+const dryFoliage = new T.Color('#b29a70');
 const cloverHue = new T.Color('#9a4d79');
-const clearLight = new T.Color('#fff0c9');
-const lowSun = new T.Color('#ffedcb');
-const cloudLight = new T.Color('#e7eadd');
+const clearLight = new T.Color('#ffedd0');
+const lowSun = new T.Color('#ffdaae');
+const cloudLight = new T.Color('#dce5ee');
 const white = new T.Color('#ffffff');
 const transform = new T.Matrix4();
 const translation = new T.Vector3();
@@ -218,7 +220,11 @@ function terrain() {
 }
 
 function append(dest, geo, color, transform) {
-  const g = geo.index ? geo.toNonIndexed() : geo;
+  const g = geo;
+  const offset = dest.p.length / 3;
+  dest.index ??= [];
+  const count = g.index?.count ?? g.getAttribute('position').count;
+  for (let j = 0; j < count; j++) dest.index.push(offset + (g.index ? g.index.getX(j) : j));
   const a = g.getAttribute('position');
   const c = g.getAttribute('color');
   const vec = new T.Vector3();
@@ -231,7 +237,7 @@ function append(dest, geo, color, transform) {
   }
 }
 
-function complete(mesh) { return meshGeometry(mesh.p, mesh.c); }
+function complete(mesh) { return meshGeometry(mesh.p, mesh.c, mesh.index); }
 
 function blade(height, width, curve, direction, originX, originZ, leafKind = 0, segments = 7) {
   const p = [], c = [], ix = [];
@@ -242,10 +248,10 @@ function blade(height, width, curve, direction, originX, originZ, leafKind = 0, 
     const v = t ** 1.65 * curve;
     const w = width * ((1 - t) ** .80) * (0.58 + 0.80 * Math.sin(t * 2.6)) + 0.0005;
     for (let j = -1; j <= 1; j++) {
-      const u = j * w * Math.cos(t * 1.01);
-      const y = height * (t - (leafKind ? 0.25 : 0.18) * t ** 3) + Math.abs(u) * 0.23;
+      const u = j * w * Math.cos(t * (1.04 + .51 * Math.sin(direction)));
+      const y = height * (t - (leafKind ? 0.25 : 0.115 + .34 * curve) * t ** 3) + Math.abs(u) * 0.23;
       p.push(originX + v * cos + u * sin, y, originZ + v * sin - u * cos);
-      const l = 0.33 + 0.62 * t ** 0.65 + (j === 0 ? 0.092 : -0.018);
+      const l = 0.17 + 0.91 * t ** 0.74 + (j === 0 ? 0.092 : -0.018);
       color.setRGB(l * (0.90 + t * 0.08), l, l * 0.77);
       c.push(color.r, color.g, color.b);
     }
@@ -285,17 +291,17 @@ function oxeyeRosette() {
 function grassGeo(index, segments = 7) {
   const rng = randomSource(737 + index * 38);
   const dest = { p: [], c: [] };
-  for (let j = 0; j < 3; j++) {
+  for (let j = 0; j < (segments < 5 ? 4 : 5); j++) {
     const height = j === 0 ? 1.09 : 0.42 + rng() * 0.51;
-    const tilt = j === 0 ? 0.17 + rng() * 0.37 : 0.32 + rng() * 0.62;
-    append(dest, blade(height, 0.019 + rng() * 0.019, tilt, j * 2.4 + rng(), (rng() - 0.5) * 0.045, (rng() - 0.5) * 0.045, 0, segments));
+    const tilt = j === 0 ? 0.16 + rng() * 0.43 : 0.32 + rng() * 0.62;
+    append(dest, blade(height, (0.012 + rng() * 0.017) * (segments < 5 ? 1.19 : 1), tilt, j * 2.4 + rng(), (rng() - 0.5) * 0.045, (rng() - 0.5) * 0.045, 0, segments));
   }
   return complete(dest);
 }
 
 function pose(x, y, z, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) {
   return transform.compose(translation.set(x, y, z),
-    orientation.setFromEuler(angles.set(rx, ry, rz)), dimensions.set(sx, sy, sz));
+    orientation.setFromEuler(angles.set(rx, ry, rz, 'XYZ')), dimensions.set(sx, sy, sz));
 }
 
 function axisPose(a, b, radius, lengthScale = 1.02, baseOverlap = 0) {
@@ -324,43 +330,10 @@ function woodPose(a, b, radius, depth) {
     .setPosition((a[0] + b[0]) * .5, (a[1] + b[1]) * .5, (a[2] + b[2]) * .5);
 }
 
-function leafyStem(kind) {
+function daisyHead(compact) {
   const dest = { p: [], c: [] };
-  const stemColor = new T.Color(kind === 1 ? '#546e38' : '#54623a');
-  const shape = new T.CatmullRomCurve3([
-    new T.Vector3(0, 0, 0), new T.Vector3(-0.012, 0.22, 0.002),
-    new T.Vector3(0.012, 0.62, 0.009), new T.Vector3(0, 1, 0),
-  ]);
-  append(dest, new T.TubeGeometry(shape, 7, kind === 1 ? 0.019 : 0.024, 5, false), stemColor);
-  const rng = randomSource(116);
-  if (kind === 1) {
-    for (let n = 0; n < 6; n++) {
-      const a = n * 2.4;
-      const w = 0.025 + rng() * .014;
-      const len = 0.16 + rng() * .18;
-      append(dest, blade(0.145, w, len, a, 0, 0, 1), null, pose(0, 0.12 + n * 0.092, 0, 1, 1, 1));
-    }
-  } else {
-    const leaf = new T.SphereGeometry(1, 7, 4);
-    for (let j = 0; j < 3; j++) {
-      const a = j * 2.3;
-      const y = 0.21 + j * 0.108;
-      for (let k = -1; k <= 1; k++) {
-        const angle = a + k * 0.81;
-        const out = k === 0 ? 0.26 : 0.20;
-        const x = Math.cos(angle) * out;
-        const z = Math.sin(angle) * out;
-        append(dest, leaf, new T.Color(k ? '#587642' : '#68854b'),
-          pose(x, y + 0.034 * k, z, 0.112, 0.017, 0.158, 0.13 * k, -angle + Math.PI / 2, 0.12));
-      }
-    }
-  }
-  return complete(dest);
-}
-
-function daisyHead() {
-  const dest = { p: [], c: [] };
-  const ball = new T.SphereGeometry(1, 18, 8);
+  const ball = compact ? new T.SphereGeometry(1, 8, 4) : new T.SphereGeometry(1, 14, 7);
+  const steps = compact ? 2 : 6;
   append(dest, ball, new T.Color('#75813d'), pose(0, -0.024, 0, .24, .12, .24));
   const rng = randomSource(4587);
   for (let i = 0; i < 17; i++) {
@@ -369,8 +342,8 @@ function daisyHead() {
     const width = 0.083 + rng() * 0.063;
     const length = 0.59 + rng() * 0.21;
     const p = [], c = [], ix = [];
-    for (let j = 0; j <= 6; j++) {
-      const u = j / 6;
+    for (let j = 0; j <= steps; j++) {
+      const u = j / steps;
       const rad = 0.18 + length * u;
       const w = Math.max(0.013, Math.sin((0.08 + 0.88 * u) * Math.PI) ** 0.73 * width);
       for (let k = -1; k <= 1; k++) {
@@ -379,7 +352,7 @@ function daisyHead() {
         const channel = 0.78 + u * 0.17 - Math.abs(k) * 0.05;
         c.push(channel + 0.02, channel, channel * (0.87 + u * 0.12));
       }
-      if (j < 6) for (let k = 0; k < 2; k++) {
+      if (j < steps) for (let k = 0; k < 2; k++) {
         const a = j * 3 + k;
         ix.push(a, a + 3, a + 1, a + 1, a + 3, a + 4);
       }
@@ -387,6 +360,7 @@ function daisyHead() {
     append(dest, meshGeometry(p, c, ix));
   }
   append(dest, ball, new T.Color('#e4ac32'), pose(0, 0.027, 0, 0.265, 0.10, 0.265));
+  if (compact) return complete(dest);
   const pollen = new T.IcosahedronGeometry(1, 0);
   for (let i = 0; i < 49; i++) {
     const r = Math.sqrt(i / 49) * 0.25;
@@ -399,52 +373,49 @@ function daisyHead() {
   return complete(dest);
 }
 
-function cloverHead() {
+function cloverHead(compact) {
   const dest = { p: [], c: [] };
   const sphere = new T.IcosahedronGeometry(1, 1);
   append(dest, sphere, new T.Color('#6e514d'), pose(0, 0.12, 0, 0.49, 0.41, 0.5));
   const rng = randomSource(1064);
-  const floret = new T.SphereGeometry(1, 5, 3);
-  for (let i = 0; i < 64; i++) {
-    const h = i / 64;
+  const floret = compact ? new T.OctahedronGeometry(1) : new T.SphereGeometry(1, 5, 3);
+  const count = compact ? 26 : 64;
+  for (let i = 0; i < count; i++) {
+    const h = i / count;
     const t = i * 2.39996;
     const r = 0.61 * Math.sin(Math.PI * (0.11 + h * 0.88)) ** 0.68;
     const x = r * Math.cos(t), z = r * Math.sin(t);
     const y = -0.08 + h * 0.66;
     const c = new T.Color().setHSL(0.887 + rng() * 0.056, 0.30 + rng() * 0.30, 0.33 + rng() * 0.23 + h * 0.10, T.SRGBColorSpace);
-    append(dest, floret, c, pose(x, y, z, 0.089, .140 + rng() * .071, .104, 0.43 * Math.sin(t), t, -0.43 * Math.cos(t)));
-    if (i % 3 === 0) append(dest, floret, new T.Color('#ce9bb7'), pose(x * 1.03, y + .093, z * 1.04, .05, .067, .066));
-  }
-  return complete(dest);
-}
-
-function seedHead(spikelets = 15) {
-  const dest = { p: [], c: [] };
-  append(dest, new T.CylinderGeometry(.003, .006, .39, 5), new T.Color('#d0c385'), pose(0, .195, 0));
-  const seed = new T.SphereGeometry(1, 5, 4);
-  const rng = randomSource(72345);
-  for (let i = 0; i < spikelets; i++) {
-    const h = i / spikelets;
-    const r = (1 - h) * 0.083 + 0.018;
-    const a = i * 2.4;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    const y = h * 0.38;
-    append(dest, new T.CylinderGeometry(0.002, 0.003, r * 1.14, 3), new T.Color('#a79457'),
-      pose(x * 0.53, y - 0.026, z * 0.53, 1, 1, 1, -0.90 * Math.sin(a), 0, -0.90 * Math.cos(a)));
-    append(dest, seed, new T.Color(rng() > .4 ? '#c2a566' : '#9d8147'),
-      pose(x, y, z, .014, .044, .012, .22 * Math.sin(a), 0, -.22 * Math.cos(a)));
+    append(dest, floret, c, pose(x, y, z, compact ? .137 : .089, .140 + rng() * .071, compact ? .141 : .104, 0.43 * Math.sin(t), t, -0.43 * Math.cos(t)));
+    if (!compact && i % 3 === 0) append(dest, floret, new T.Color('#ce9bb7'), pose(x * 1.03, y + .093, z * 1.04, .05, .067, .066));
   }
   return complete(dest);
 }
 
 function foliageMaterial(coat = false) {
   const mat = new T.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, side: T.DoubleSide, roughness: 0.81 });
-  if (!coat) return mat;
+  const shade = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      #if NUM_DIR_LIGHTS > 0
+        float back = max(0., dot(-normal, directionalLights[0].direction));
+        float halo = pow(max(0., dot(normalize(-vViewPosition), directionalLights[0].direction)), 5.);
+        outgoingLight += diffuseColor.rgb * vec3(1.,.93,.52) *
+          (back * (.085 + .26 * halo)) * min(vec3(2.), directionalLights[0].color);
+      #endif
+      #include <opaque_fragment>`);
+  };
+  if (!coat) {
+    mat.onBeforeCompile = shade;
+    mat.customProgramCacheKey = () => 'meadow-foliage';
+    return mat;
+  }
   const wind = { value: 0.3 };
   const time = { value: 0 };
   mat.userData.wind = wind;
   mat.userData.time = time;
   mat.onBeforeCompile = shader => {
+    shade(shader);
     shader.uniforms.windStrength = wind;
     shader.uniforms.windTime = time;
     shader.vertexShader = 'uniform float windStrength; uniform float windTime;\n' + shader.vertexShader;
@@ -602,6 +573,8 @@ export class MeadowScene {
     this.canvas = canvas;
     this.onPick = onPick;
     this.scene = new T.Scene();
+    this.landscape = new Landscape();
+    this.scene.add(this.landscape);
     this.camera = new T.PerspectiveCamera(orbitFov, 1, .025, 100);
     this.angle = initialAngle;
     this.elevation = initialElevation;
@@ -618,7 +591,8 @@ export class MeadowScene {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.8));
     this.renderer.outputColorSpace = T.SRGBColorSpace;
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.16;
+    this.renderer.toneMappingExposure = 1.12;
+    this.canUseLens = this.renderer.extensions.has('EXT_color_buffer_float');
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
@@ -633,11 +607,11 @@ export class MeadowScene {
     shadow.camera.near = .1;
     shadow.camera.far = 15;
     shadow.mapSize.set(2048, 2048);
-    shadow.normalBias = 0.009;
-    shadow.bias = -0.0003;
+    shadow.normalBias = 0.004;
+    shadow.bias = -0.00015;
     shadow.radius = 2.6;
-    this.ambient = new T.HemisphereLight('#f8fbea', '#71694b', 1.75);
-    const fill = new T.DirectionalLight('#e9efe2', 0.52);
+    this.ambient = new T.HemisphereLight('#e3efff', '#837254', 1.75);
+    const fill = new T.DirectionalLight('#ffe9c6', 0.38);
     fill.position.set(2.5, 2.3, -3);
     this.contactShadow = dropShadow();
     this.scene.add(this.sun, this.ambient, fill, this.contactShadow);
@@ -666,11 +640,16 @@ export class MeadowScene {
     this.surface.add(this.vegetation);
     this.windy = foliageMaterial(true);
     const botanical = foliageMaterial();
-    this.grassGeometries = [7, 4].map(segments => Array.from({ length: 4 }, (_, i) => grassGeo(i, segments)));
-    this.headGeometries = [seedHead(), seedHead(7)];
-    this.grass = this.grassGeometries[0].map(geo => instanced(this.vegetation, geo, this.windy, MAX_PLANTS));
-    this.grassSeed = instanced(this.vegetation, this.headGeometries[0], botanical, MAX_PLANTS);
-    const culm = new T.CylinderGeometry(.004, .009, 1, 5);
+    // Batches share geometry but have independent bounds. Moving the camera
+    // changes the detail of a tile without re-sampling the simulation.
+    this.tileMaterials = [this.windy, this.windy, this.windy, this.windy, botanical, botanical, botanical];
+    this.tileGeometry = [false, true].map(compact => [
+      ...Array.from({ length: 4 }, (_, i) => grassGeo(i, compact ? 3 : 7)),
+      grassPanicle(compact ? 6 : 15, randomSource(72345)),
+      daisyHead(compact), cloverHead(compact),
+    ]);
+    this.fieldTiles = [];
+    const culm = new T.CylinderGeometry(.0025, .0055, 1, 4);
     culm.translate(0, .5, 0);
     const sheath = new T.LatheGeometry([
       new T.Vector2(.004, -.19), new T.Vector2(.025, -.13), new T.Vector2(.029, -.055),
@@ -679,12 +658,17 @@ export class MeadowScene {
     const grassStems = new T.MeshStandardMaterial({ roughness: .82 });
     this.grassCulm = instanced(this.vegetation, culm, grassStems, MAX_PLANTS);
     this.grassSheath = instanced(this.vegetation, sheath, grassStems, MAX_PLANTS);
-    this.stems = [leafyStem(1), leafyStem(2)].map(geo => instanced(this.vegetation, geo, botanical, MAX_PLANTS));
-    this.heads = [daisyHead(), cloverHead()].map(geo => instanced(this.vegetation, geo, botanical, MAX_PLANTS));
+    this.stems = [1, 2].map(kind => [false, true].map(dry =>
+      Array.from({length: 8}, (_, i) => instanced(this.vegetation,
+        flowerStem(kind, dry, i, randomSource(kind * 9739 + i * 737)), botanical, 480))));
+    this.spent = [1, 2].map(kind => [false, true].map(stripped => instanced(this.vegetation,
+      spentHead(kind === 1, stripped, randomSource(1131 + kind)), botanical, 1400)));
+    this.flowerTip = new T.Vector3();
+    this.flowerAnchors = new Float32Array(0);
     this.buds = instanced(this.vegetation, new T.IcosahedronGeometry(1, 1),
       new T.MeshStandardMaterial({ color: '#d4bd8c', roughness: 0.89 }), MAX_PLANTS);
     this.rosettes = instanced(this.vegetation, oxeyeRosette(), botanical, 3000);
-    this.plantMeshes = [this.rosettes, ...this.grass, this.grassCulm, this.grassSheath, this.grassSeed, ...this.stems, ...this.heads, this.buds];
+    this.plantMeshes = [this.rosettes, this.grassCulm, this.grassSheath, ...this.stems.flat(2), ...this.spent.flat(), this.buds];
     this.air = instanced(this.surface, new T.IcosahedronGeometry(1, 0),
       new T.MeshStandardMaterial({ color: '#e5bd68', roughness: 0.73 }), 260, false);
 
@@ -706,7 +690,9 @@ export class MeadowScene {
     const needle = simpleLeaf(true);
     const plums = plumFruit();
     const fruitSkin = new T.MeshStandardMaterial({ roughness: .51 });
-    const trunk = plumTrunk(randomSource(152943));
+    const trunk = plumTrunk();
+    const budwood = new T.MeshStandardMaterial({vertexColors: true, roughness: .87, side: T.DoubleSide});
+    const petiole = new T.CylinderGeometry(.58, 1, 1, 4);
     const bareLeaf = new T.MeshStandardMaterial({ roughness: .94, side: T.DoubleSide });
     this.roseMeshes = {
       branch: instanced(this.surface, stemGeometry, hardwood, 9600),
@@ -714,12 +700,16 @@ export class MeadowScene {
       leaf: instanced(this.surface, roseLeaf(), roseParts, 2600),
       flower: instanced(this.surface, roseFlower(), roseParts, 660),
       hip: instanced(this.surface, roseHip(), roseParts, 1400),
-      broadleaf: instanced(this.surface, broadleaf, roseParts, 19000),
-      needle: instanced(this.surface, needle, roseParts, 80000),
+      broadleaf: instanced(this.surface, broadleaf, roseParts, 1200),
+      ...Object.fromEntries(Array.from({length: 4}, (_, i) =>
+        ['spray' + i, instanced(this.surface, plumSpray(randomSource(6723 + i * 43), i === 3), roseParts, 2600)])),
+      spur: instanced(this.surface, plumSpur(randomSource(3821)), budwood, 850),
+      petiole: instanced(this.surface, petiole, hardwood, 10000, false),
+      needle: instanced(this.surface, yewSpray(), roseParts, 24000),
       blossom: instanced(this.surface, plumBlossom(roseFlower()), roseParts, 2100),
       plum: instanced(this.surface, plums, fruitSkin, 2300),
-      trunk: taperedWood(instanced(this.surface, new T.CylinderGeometry(1, 1, 1, 18), trunk, 128)),
-      shoot: taperedWood(instanced(this.surface, new T.CylinderGeometry(1, 1, 1, 7), new T.MeshStandardMaterial({roughness: .78}), 1200)),
+      trunk: taperedWood(instanced(this.surface, new T.CylinderGeometry(1, 1, 1, 26, 5), trunk, 128)),
+      shoot: taperedWood(instanced(this.surface, new T.CylinderGeometry(1, 1, 1, 8, 2), new T.MeshStandardMaterial({roughness: .78}), 1200)),
       winterBud: instanced(this.surface, new T.IcosahedronGeometry(1, 1), new T.MeshStandardMaterial({roughness: .81}), 550),
       moss: instanced(this.surface, mossTuft(randomSource(70197)),
         new T.MeshStandardMaterial({ vertexColors: true, roughness: .97, side: T.DoubleSide }), 8000, false),
@@ -729,6 +719,10 @@ export class MeadowScene {
     const dryLeaves = new T.MeshStandardMaterial({ vertexColors: true, roughness: .96, side: T.DoubleSide });
     const litterLeaf = roseLeaf(true);
     const woodMaterial = new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide, roughness: .94 });
+    this.branchSnow = {value: 0};
+    for (const material of [trunk, hardwood, roseParts, this.roseMeshes.shoot.material, woodMaterial]) {
+      catchSnow(material, this.branchSnow);
+    }
     const fallenWood = Array.from({ length: 4 }, (_, stage) => fallenWoodGeometry(stage, randomSource(7601 + 1287 * stage)));
     const makeWood = counts => Object.fromEntries(fallenWood.map((geo, stage) =>
       [`wood${stage}`, instanced(this.surface, geo, woodMaterial, counts[stage])]));
@@ -797,11 +791,40 @@ export class MeadowScene {
     requestAnimationFrame(t => this.frame(t));
   }
 
+  tileField() {
+    for (const { meshes } of this.fieldTiles) {
+      for (const mesh of meshes) {
+        mesh.removeFromParent();
+        mesh.dispose();
+      }
+    }
+    const side = this.tileSide = Math.min(6, Math.ceil(this.half * 2 / 3));
+    const width = this.half * 2 / side;
+    const capacity = Math.ceil(110000 / (side * side));
+    this.fieldTiles = Array.from({length: side * side}, (_, i) => {
+      const x = (i % side + .5) * width - this.half;
+      const z = (Math.floor(i / side) + .5) * width - this.half;
+      const center = new T.Vector3(x, .32, z);
+      const meshes = this.tileMaterials.map((material, j) => {
+        const mesh = instanced(this.vegetation, this.tileGeometry[0][j], material,
+          Math.ceil(capacity * (j < 4 ? .30 : j === 4 ? .18 : .04)));
+        mesh.userData.growInstances = true;
+        mesh.frustumCulled = true;
+        mesh.boundingSphere = new T.Sphere(center, width * Math.SQRT1_2 + 1.15);
+        return mesh;
+      });
+      return { center, meshes, detail: 0 };
+    });
+    this.fieldMeshes = this.fieldTiles.flatMap(tile => tile.meshes);
+  }
+
   setGrid(grid) {
     if (this.grid === grid) return;
     this.grid = grid;
+    this.landscape.material.uniforms.halfWidth.value = grid * .06;
     this.scale = grid / BASE_GRID;
     this.half = HALF * this.scale;
+    this.tileField();
     this.orbitBookmark = null;
     this.walk = null;
     this.walkTrunks = [];
@@ -883,7 +906,7 @@ export class MeadowScene {
     if (walking) {
       const { x, z, yaw, pitch } = this.walk;
       const depth = this.soil?.[this.soilCell(x, z) + SNOW_DEPTH] ?? 0;
-      const y = this.heightAt(x, z) + eyeHeight + depth * .82;
+      const y = this.heightAt(x, z) + (this.walk.low ? .51 : eyeHeight) + depth * .82;
       this.camera.position.set(x, y, z);
       this.walkLook.set(
         x + Math.sin(yaw) * Math.cos(pitch),
@@ -910,11 +933,13 @@ export class MeadowScene {
       bearing = Math.atan2(this.compassVector.x, this.compassVector.y);
     }
     this.northNeedle.style.transform = `rotate(${bearing}rad)`;
-    const detail = !walking && this.scale / this.zoom > 1.65 ? 1 : 0;
-    if (this.detail !== detail) {
-      this.detail = detail;
-      this.grass.forEach((mesh, i) => { mesh.geometry = this.grassGeometries[detail][i]; });
-      this.grassSeed.geometry = this.headGeometries[detail];
+    for (const tile of this.fieldTiles) {
+      const distance = tile.center.distanceTo(this.camera.position);
+      const threshold = (walking ? 4.6 : 6.2) + this.half / this.tileSide;
+      const detail = +(distance > threshold + (tile.detail ? 0 : .65));
+      if (tile.detail === detail) continue;
+      tile.detail = detail;
+      tile.meshes.forEach((mesh, j) => { mesh.geometry = this.tileGeometry[detail][j]; });
       this.renderer.shadowMap.needsUpdate = true;
     }
   }
@@ -924,12 +949,14 @@ export class MeadowScene {
     this.walkPointers.clear();
     this.drag = null;
     if (this.view === 'walk') {
-      const distance = this.half * .74;
+      const distance = this.half * .91;
+      this.viewport.querySelector('#crouch').setAttribute('aria-pressed', 'false');
       this.walk = {
         x: Math.sin(initialAngle) * distance,
         z: Math.cos(initialAngle) * distance,
         yaw: initialAngle + Math.PI,
-        pitch: -Math.atan2(eyeHeight - .48, distance),
+        pitch: -Math.atan2(eyeHeight - Math.min(1.13, distance * .25), distance),
+        low: false,
       };
       this.moveWalk(0, 0);
     } else {
@@ -951,6 +978,9 @@ export class MeadowScene {
     this.drag = null;
     this.view = view;
     const soil = view === 'soil';
+    this.landscape.visible = view === 'walk';
+    this.scene.fog = this.landscape.visible ? this.landscape.fog : null;
+    this.earthSide.visible = this.shadowFloor.visible = this.contactShadow.visible = !this.landscape.visible;
     this.surface.visible = this.earthTop.visible = !soil;
     this.soilItems.visible = soil;
     this.mark.visible = (this.highlight !== null || this.shrubSelection !== null) && !soil;
@@ -966,8 +996,22 @@ export class MeadowScene {
     } else {
       this.resetCamera();
     }
+    if (view !== 'walk' && this.lens) {
+      this.lens.target.dispose();
+      this.lens.screen.geometry.dispose();
+      this.lens.screen.material.dispose();
+      this.lens = null;
+    }
     if (soil && this.soil) this.drawSoil();
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  crouch() {
+    if (this.view !== 'walk') return;
+    this.walk.low = !this.walk.low;
+    this.viewport.querySelector('#crouch').setAttribute('aria-pressed', String(this.walk.low));
+    this.updateCamera();
+    this.canvas.focus({preventScroll: true});
   }
 
   moveWalk(forward, sideways) {
@@ -1071,6 +1115,7 @@ export class MeadowScene {
       if (document.hidden) clearInputs();
     });
 
+    this.viewport.querySelector('#crouch').addEventListener('click', () => this.crouch());
     for (const button of this.viewport.querySelectorAll('[data-walk-direction]')) {
       const direction = button.dataset.walkDirection;
       const step = () => {
@@ -1106,6 +1151,11 @@ export class MeadowScene {
     }
     const key = e.code || e.key;
     if (this.view === 'walk') {
+      if (key === 'KeyC') {
+        e.preventDefault();
+        if (!e.repeat) this.crouch();
+        return;
+      }
       if (!walkDirections[key]) return;
       e.preventDefault();
       if (e.shiftKey && key.startsWith('Arrow')) {
@@ -1177,7 +1227,9 @@ export class MeadowScene {
       const h = d[i + 2];
       const flower = d[i + 3] && d[i + 4] === 3;
       const height = this.heightAt(d[i], d[i + 1]) + h * (flower ? 1 : .53);
-      this.vector.set(d[i], height, d[i + 1]).project(this.camera);
+      if (flower) this.vector.fromArray(this.flowerAnchors, i / STRIDE * 3);
+      else this.vector.set(d[i], height, d[i + 1]);
+      this.vector.project(this.camera);
       if (this.vector.z < -1 || this.vector.z > 1) continue;
       const dist = Math.hypot((this.vector.x - pointer.x) * box.width / 2, (this.vector.y - pointer.y) * box.height / 2);
       const score = dist - (flower ? 8 : 0) + this.vector.z * 3;
@@ -1302,20 +1354,29 @@ export class MeadowScene {
     const snowfall = summary[SNOWFALL];
     const precipitation = rain + snowfall;
     const sun = summary[2];
-    const solarHeight = T.MathUtils.smoothstep(summary[32], 8.2, 15.8);
+    const solarHeight = T.MathUtils.clamp((summary[32] - 8.2) / 7.6, 0, 1);
     const cloudCover = precipitation / (precipitation + 1.8);
-    this.sun.intensity = 0.48 + sun * 2.75;
+    this.sun.intensity = 0.22 + sun * 3.86;
     this.sun.color.copy(lowSun).lerp(clearLight, solarHeight).lerp(cloudLight, cloudCover);
-    this.ambient.intensity = T.MathUtils.lerp(1.64, 1.58, cloudCover);
-    this.sun.position.set(-4.6 + solarHeight, 3.8 + solarHeight * 2.3, 3.35 - solarHeight * 0.7).multiplyScalar(this.scale);
+    this.ambient.intensity = T.MathUtils.lerp(1.44, 1.83, cloudCover);
+    this.sun.position.set(-4.6 + solarHeight, 3.8 + solarHeight * 2.3, 3.35 - solarHeight * .7).multiplyScalar(this.scale);
+    this.landscape.update(summary[32], summary[3], cloudCover, summary[MEAN_SNOW_DEPTH], this.sun.position);
     this.earthTop.material.color.setScalar(.93 - summary[12] * .3);
     this.rain.visible = this.view !== 'soil' && rain > 0.1;
     this.snowfall.visible = this.view !== 'soil' && snowfall > 0.1;
     this.snowCover.update(soil, this.grid, summary[MEAN_SNOW_DEPTH]);
+    this.branchSnow.value = T.MathUtils.smoothstep(summary[MEAN_SNOW_DEPTH], .003, .072)
+      * (1 - T.MathUtils.smoothstep(summary[3], -.7, 3.4)) * (1 - summary[4] * .4);
     if (this.view === 'walk') this.updateCamera();
     this.windy.userData.wind.value = summary[4];
 
     for (const mesh of this.plantMeshes) mesh.count = 0;
+    for (const mesh of this.fieldMeshes) mesh.count = 0;
+    const side = this.tileSide, cell = side / (2 * this.half);
+    const tileIndex = x => Math.max(0, Math.min(side - 1, Math.floor((x + this.half) * cell)));
+    if (this.flowerAnchors.length < plants.length / STRIDE * 3) {
+      this.flowerAnchors = new Float32Array(plants.length / STRIDE * 3);
+    }
     const newAir = new Set();
     const color = new T.Color();
     const tint = new T.Color();
@@ -1338,32 +1399,38 @@ export class MeadowScene {
         continue;
       }
       if (stage === 0 || h === 0) continue;
+      const tile = this.fieldTiles[tileIndex(z) * side + tileIndex(x)].meshes;
       const green = plants[a + 17];
+      const tuft = Math.sin(2.9 * x + 1.6 * z + 2.1 * Math.sin(z * 4.3)) * Math.cos(z * 3.7 - x * 4.6);
       const state = T.MathUtils.clamp((1 - green) * .89 + (1 - health) * .50, 0, .94);
       const pigment = plants[a + 11];
       const y = this.heightAt(x, z) - 0.004;
       const r = look * 6.283;
-      color.copy(livingFoliage).multiplyScalar(.72 + hash(id + 102) * .47);
-      color.offsetHSL((pigment - .5) * .11 + (look - .5) * .034, (look - .5) * .15, (look - .5) * .14);
-      tint.copy(dryFoliage).multiplyScalar(.58 + look * .65);
+      color.copy(livingFoliage).multiplyScalar(.68 + hash(id + 102) * .54 + .22 * tuft);
+      color.g *= .91 + pigment * .18 + .10 * tuft;
+      color.r *= .85 + look * .32 - .18 * tuft;
+      tint.copy(dryFoliage).multiplyScalar(.48 + look * .77 + .21 * tuft);
       color.lerp(tint, state);
-      if (kind === 1 && (stage === 1 || stage === 6 || stage === 2 && h < .13)) {
+      if (kind && (stage === 1 || stage === 6 || stage === 2 && h < .13)) {
         const radius = (.035 + Math.min(.070, h * .65)) * (.78 + look * .36);
-        this.put(this.rosettes, color, pose(x, y + .004, z, radius, radius, radius, 0, r));
-        continue;
+        if (kind === 1) this.put(this.rosettes, color, pose(x, y + .004, z, radius, radius, radius, 0, r));
+        else this.put(this.stems[1][0][id % 8], color.lerp(white, .46),
+          pose(x, y, z, radius * 2.9, radius * .84, radius * 2.9, 0, r));
+        if (stage !== 6 || plants[a + 14] < 256) continue;
       }
       if (kind === 0 || stage === 1) {
-        const mesh = this.grass[id % 4];
+        const mesh = tile[id % 4];
         const distant = focus ? T.MathUtils.smoothstep((x - focus.x) ** 2 + (z - focus.z) ** 2, 12, 36) : 1;
-        const s = h * (0.62 + look * .40) * (1 + distant * Math.max(0, clumpWidth - 1));
-        this.put(mesh, color, pose(x, y, z, s, h, s, 0, r, 0));
+        const s = h * (0.74 + look * .42) * (1 + distant * Math.max(0, clumpWidth - 1));
+        const lodge = .12 * tuft + state * (.13 + .47 * hash(id + 51));
+        this.put(mesh, color, pose(x, y, z, s, h * (.94 + .11 * tuft), s, lodge, r, (look - .5) * .31));
         if (kind === 0 && (stage === PLANT_HEADING || stage === 3 || stage === 4)) {
           const heading = stage === PLANT_HEADING ? plants[a + 14] : 1;
           const ripe = stage === 4 ? Math.min(1, .12 + plants[a + 14] / 10) : 0;
-          const headSize = h * (1.20 + look * .30);
+          const headSize = h * (1.14 + look * .38 + .14 * tuft);
           const stalkHeight = headSize * T.MathUtils.lerp(.55, .90, heading);
-          const bend = (look - .5) * .126;
-          const lean = (look - .5) * .146;
+          const bend = (hash(id + 335) - .5) * .46 + .11 * tuft;
+          const lean = (look - .5) * .35;
           color.copy(greenStem).lerp(ripeningStem, ripe).multiplyScalar(.86 + look * .21);
           const stalk = pose(x, y, z, headSize, stalkHeight, headSize, bend, r, lean);
           this.put(this.grassCulm, color, stalk);
@@ -1378,27 +1445,54 @@ export class MeadowScene {
           if (emerged > .005) {
             const spread = headSize * (.30 + .70 * emerged);
             color.copy(greenHead).lerp(white, .30 + .70 * ripe);
-            this.put(this.grassSeed, color, pose(tipX, tipY, tipZ,
+            this.put(tile[4], color, pose(tipX, tipY, tipZ,
               spread, headSize * emerged, spread, bend, r, lean));
           }
         }
         continue;
       }
-      const stemWidth = 0.095 + look * 0.11;
-      color.setRGB(.82 + look * .17, .86 + health * .12, .72 + look * .19).lerp(tint, .02 + state * .59);
-      this.put(this.stems[kind - 1], color, pose(x, y, z, stemWidth, h, stemWidth, 0, r));
+      const dry = stage === 5 || stage === 6;
+      const remains = dry ? plants[a + 14] : 0;
+      const oldHeight = (remains >> 8) * .01;
+      const wear = (remains & 255) / 255;
+      // After seed release some heads shatter, some retain their empty cups.
+      // Use stable per-plant break points so the silhouettes survive a time jump.
+      const brittle = hash(id + 848);
+      const broken = dry && (!oldHeight || wear > .26 + .66 * brittle);
+      const m = this.stems[kind - 1][+dry][id % 8];
+      const length = (oldHeight || h) * (broken ? .24 + .43 * hash(id + 218) : 1);
+      const lateral = Math.max(.12, length) * (.79 + .42 * hash(id + 61));
+      const tilt = dry ? .04 + .17 * look + wear * (.13 + .85 * hash(id + 717)) : .04 + .10 * look;
+      if (dry) color.setRGB(1, .93, .82).multiplyScalar(.43 + .63 * hash(id + 86) + wear * .14);
+      else color.setRGB(.82 + look * .17, .86 + health * .12, .72 + look * .19).lerp(tint, state * .69);
+      const matrix = transform.compose(translation.set(x, y, z),
+        orientation.setFromEuler(angles.set(0, r, -tilt, 'YXZ')), dimensions.set(lateral, length, lateral));
+      this.put(m, color, matrix);
+      const end = this.flowerTip.copy(m.geometry.userData.tip).applyMatrix4(matrix);
+      const nod = Math.acos(m.geometry.userData.tangent.y) + tilt;
       if (stage === 3) {
-        const headSize = (kind === 1 ? .050 : .042) * (.71 + look * .57);
+        end.toArray(this.flowerAnchors, a / STRIDE * 3);
+        const size = (kind === 1 ? .045 : .032) * (.73 + look * .54);
         if (kind === 1) color.setRGB(1.0, .95 + .05 * look, .87 + .13 * pigment);
         else color.copy(cloverHue).lerp(white, .72 + .19 * pigment)
           .offsetHSL((pigment - .5) * .10, 0, (pigment - .5) * .15);
-        this.put(this.heads[kind - 1], color, pose(x, y + h, z, headSize, headSize, headSize, (look - .5) * .48, r, (hash(id + 43) - .5) * .52));
-      } else if (stage === 4 || stage === 5 || stage === 2 && plants[a + 14] >= 10) {
-        color.set(stage === 2 ? '#789858' : stage === 4 ? '#ad9361' : '#806143');
-        this.put(this.buds, color, pose(x, y + h, z, .014, (kind === 1 ? .009 : .019), .014));
+        this.put(tile[4 + kind], color, pose(end.x, end.y, end.z, size, size, size,
+          (look - .5) * .52, r, (hash(id + 43) - .5) * .57 - nod * .28));
+      } else if (stage === 4 || dry && !broken) {
+        const stripped = dry && wear > .07 + .43 * hash(id + 19);
+        const size = (kind === 1 ? .018 : .022) * (.64 + look * .59);
+        const droop = nod + (dry ? wear * 1.03 : .14);
+        if (!dry) color.copy(white).lerp(tint, .24);
+        this.put(this.spent[kind - 1][+stripped], color, transform.compose(translation.copy(end),
+          orientation.setFromEuler(angles.set(.3 * (look - .5), r, -droop, 'YXZ')), dimensions.setScalar(size)));
+      } else if (stage === 2 && plants[a + 14] >= 10) {
+        const radius = (.005 + .005 * look) * T.MathUtils.smoothstep(plants[a + 14], 10, 17);
+        if (radius > .0001) this.put(this.buds, color.set('#859a58'), pose(end.x, end.y, end.z,
+          radius, radius * (kind === 1 ? .94 : 1.52), radius, 0, r, -nod));
       }
     }
     for (const mesh of this.plantMeshes) this.uploadInstances(mesh);
+    for (const mesh of this.fieldMeshes) this.uploadInstances(mesh);
     this.airborneIds = newAir;
     this.drawShrubs(t, elapsed);
     if (this.shrubSelection !== null) this.selectShrub(this.shrubSelection);
@@ -1429,10 +1523,13 @@ export class MeadowScene {
     const plumBark = new T.Color('#817366');
     const yewBark = new T.Color('#6e5144');
     const yewGreen = new T.Color('#9dbf7d');
-    const plumGreen = new T.Color('#d1e3ad');
+    const plumGreen = new T.Color('#e3eebd');
     const plumBrown = new T.Color('#e2974a');
-    const plumRaw = new T.Color('#a7aa58');
-    const plumRipe = new T.Color('#a74c69');
+    const petioleColor = new T.Color('#827541');
+    const plumRaw = new T.Color('#8f9f4b');
+    const joint = [], node = [];
+    const focus = this.detailCenter();
+    const plumRipe = new T.Color('#593759');
     const color = new T.Color();
     for (let i = 0; i < d.length; i += SHRUB_STRIDE) {
       const part = d[i + 1], species = d[i + 20];
@@ -1453,7 +1550,7 @@ export class MeadowScene {
         }
         continue;
       }
-      const x = d[i + 2], y = d[i + 3], z = d[i + 4];
+      let x = d[i + 2], y = d[i + 3], z = d[i + 4];
       const size = d[i + 8], age = d[i + 9], state = d[i + 10], angle = d[i + 11];
       const organ = d[i] * 397 + part * 1493 + d[i + 13] * 23;
       const variation = hash(organ);
@@ -1470,6 +1567,11 @@ export class MeadowScene {
           const px = T.MathUtils.lerp(x, tip[0], t), pz = T.MathUtils.lerp(z, tip[2], t);
           const height = this.heightAt(px, pz);
           const py = T.MathUtils.lerp(y, tip[1], t) + angle * t * (1 - t);
+          if (species === 4 && !root) {
+            const bent = plumBend(px, py, pz, d[i], []);
+            bent[1] += height;
+            return bent;
+          }
           return [px, root ? height + .010 + .008 * (-py) : height + py, pz];
         };
         if (root) color.copy(rootTip).lerp(deepRoot, T.MathUtils.clamp(-y * 1.32 + (1 - state) * .64, 0, .94));
@@ -1480,7 +1582,8 @@ export class MeadowScene {
           else color.copy(deadWood).lerp(youngWood, state * Math.max(.08, 1 - age / 560))
             .lerp(plumBark, Math.min(.76, size * 20));
           const tipRadius = d[i + 14] || size * .38;
-          const sections = Math.abs(angle) > .055 ? 3 : 1;
+          const length = Math.hypot(tip[0] - x, tip[1] - y, tip[2] - z);
+          const sections = Math.min(16, Math.max(1, Math.ceil(length / .21), Math.ceil(Math.abs(angle) * 17)));
           let start = at(0), baseRadius = size;
           for (let section = 1; section <= sections; section++) {
             const t = section / sections, end = at(t);
@@ -1493,6 +1596,11 @@ export class MeadowScene {
           }
           if (d[i + 15]) {
             const end = at(1), near = at(.88);
+            if (state && y > .58 && length > .052 && age > 55) {
+              const reach = (.066 + .156 * variation) * T.MathUtils.smoothstep(age, 55, 225);
+              this.put(meshes.spur, white, pose(...end, reach, reach, reach,
+                .8 * (hash(organ + 21) - .5), variation * 6.28, hash(organ + 88) - .45));
+            }
             const radius = T.MathUtils.clamp(tipRadius * 1.25, .0019, .0044);
             color.set('#795342').lerp(bud, .15 + .30 * variation);
             this.put(meshes.winterBud, color, pose(...end, radius, radius * 1.55, radius,
@@ -1513,12 +1621,35 @@ export class MeadowScene {
         }
         continue;
       }
-      const height = this.heightAt(x, z) + y;
+      let height = this.heightAt(x, z) + y;
+      if (species === 3 || species === 5) {
+        joint[0] = d[i + 5]; joint[2] = d[i + 7];
+        joint[1] = d[i + 6] + this.heightAt(joint[0], joint[2]);
+        if (Math.abs(x - joint[0]) + Math.abs(z - joint[2]) + Math.abs(height - joint[1]) > .001) {
+          node[0] = x; node[1] = height; node[2] = z;
+          this.put(meshes.petiole, petioleColor, axisPose(joint, node, species === 3 ? .00147 : .00074));
+        }
+      }
+      if (species === 4) {
+        plumBend(x, y, z, d[i], node);
+        plumBend(d[i + 5], d[i + 6], d[i + 7], d[i], joint);
+        joint[1] += this.heightAt(d[i + 5], d[i + 7]);
+        node[1] += height - y;
+        x = node[0]; height = node[1]; z = node[2];
+        if (Math.abs(x - joint[0]) + Math.abs(z - joint[2]) + Math.abs(height - joint[1]) > .001) {
+          this.put(meshes.petiole, petioleColor, axisPose(joint, node, part === ROSE_PART.leaf ? .00165 : .0021));
+        }
+      }
       if (part === ROSE_PART.leaf) {
-        const mesh = species === 4 ? meshes.broadleaf : species === 5 ? meshes.needle : meshes.leaf;
+        let mesh = species === 4 ? meshes.broadleaf : species === 5 ? meshes.needle : meshes.leaf;
+        if (species === 4 && d[i + 12] > 0 && y > .49) {
+          const distant = focus ? (x - focus.x) ** 2 + (z - focus.z) ** 2 > 96 : this.grid > 100;
+          mesh = meshes['spray' + (distant ? 3 : organ % 3)];
+        }
         const tint = species === 5 ? yewGreen : species === 4 ? plumGreen : leafGreen;
         color.copy(species === 4 ? plumBrown : leafAutumn).lerp(tint, state).multiplyScalar(.76 + variation * .45);
-        const lean = species === 5 ? .23 : .66;
+        if (species === 4) color.multiplyScalar(.65 + .45 * T.MathUtils.smoothstep(y, .5, 3.4));
+        const lean = species === 5 ? .23 : .85;
         this.put(mesh, color, pose(x, height, z, size, size, size, (variation - .5) * lean * 1.5,
           -angle + Math.PI / 2, (hash(organ + 41) - .5) * .78));
       } else if (part === ROSE_PART.flower) {
@@ -1540,7 +1671,7 @@ export class MeadowScene {
   drawMoss(d, i, color) {
     const cover = d[i + 10];
     if (cover < .017) return;
-    const x = d[i + 2], y = d[i + 3], z = d[i + 4];
+    const [x, y, z] = plumBend(d[i + 2], d[i + 3], d[i + 4], d[i], []);
     const angle = d[i + 11], moisture = d[i + 12], radius = d[i + 8];
     const organic = d[i] * 1297 + d[i + 13] * 71;
     const base = this.heightAt(x, z) + y;
@@ -1890,6 +2021,11 @@ export class MeadowScene {
       this.drawFallingDebris(now);
       this.renderer.shadowMap.needsUpdate = true;
     }
-    this.renderer.render(this.scene, this.camera);
+    if (walking && this.canUseLens) {
+      this.lens ??= new WalkLens();
+      this.lens.render(this.renderer, this.scene, this.camera, this.walk.low);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 }

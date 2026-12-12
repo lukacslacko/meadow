@@ -4,9 +4,13 @@ export const PLANT_STRIDE = 18;
 export const plantId = (data, i) => data[i + 7] + ((data[i + 15] >> 2) & 255) * 16777216;
 export const plantParent = (data, i) => data[i + 12] + (data[i + 15] >> 10) * 16777216;
 export const plantOrigin = (data, i) => data[i + 15] & 3;
+// Plant field 14 holds heading progress, or the last flower stalk in
+// centimetres (high byte) and accumulated weathering (low byte) at rest.
 export const PLANT_HEADING = 8;
 export const SOIL_STRIDE = 9;
 export const SNOW_DEPTH = 8;
+// Leaf, flower and fruit rows carry the organ position at 2..4 and its
+// attachment point on the supporting axis at 5..7.
 export const SHRUB_STRIDE = 28;
 export const WOODY_SEEDLING = 1;
 export const ROOT_SUCKER = 2;

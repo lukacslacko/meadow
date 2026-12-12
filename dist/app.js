@@ -1,6 +1,6 @@
-import { MeadowScene } from './scene.js?v=17';
-import { NativeSimulation } from './native.js?v=17';
-import { plantId, plantOrigin, plantParent, MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, ROOT_SUCKER, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=17';
+import { MeadowScene } from './scene.js?v=18';
+import { NativeSimulation } from './native.js?v=18';
+import { plantId, plantOrigin, plantParent, MEAN_SNOW_DEPTH, PLANT_STRIDE as STRIDE, PLANT_HEADING, ROSE_PART, SHRUB_STRIDE, SNOW_DEPTH, SNOWFALL, SOIL_STRIDE, ROOT_SUCKER, WOODY_SEEDLING, WOOD_FIELDS } from './model-layout.js?v=18';
 
 const icons = {
   sprout: '<path d="M12 21c0-6 0-10 5-14M12 15c-1-5-4-7-8-7 0 5 3 7 8 7M12 12c1-6 4-8 9-8-1 5-4 8-9 8M8 21h8"/>',
@@ -624,7 +624,7 @@ try {
     failure('The 3D renderer lost its connection. Reload the page to resume.');
   });
   const native = globalThis.webkit?.messageHandlers?.meadow;
-  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=17', { type: 'module' });
+  worker = native ? new NativeSimulation(native) : new Worker('./worker.js?v=18', { type: 'module' });
   worker.onerror = error => failure(`The simulation worker stopped. ${error.message || 'Reload the page to resume.'}`);
   worker.onmessage = ({ data }) => {
     switch (data.type) {

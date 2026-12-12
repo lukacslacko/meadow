@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f6f6ef">
 <title>Meadow Simulator</title>
 <meta name="description" content="Simulate the growth, weather and soil biology of a small meadow.">
-<link rel="stylesheet" href="./style.css?v=12">
+<link rel="stylesheet" href="./style.css?v=18">
 </head>
 <body>
 <header class="masthead">
@@ -43,7 +43,7 @@
         <div class="soil-key" id="soil-key" hidden><span>Dry</span><i></i><span>Wet</span></div>
         <div class="walk-controls" id="walk-controls" hidden>
           <div class="walk-help" id="walk-help">
-            <span class="walk-keyboard">WASD or arrows to move · Drag or Shift + arrows to look</span>
+            <span class="walk-keyboard">WASD or arrows to move · Drag to look · C to crouch</span>
             <span class="walk-touch">Hold arrows to move · Drag to look</span>
           </div>
           <div class="walk-pad" role="group" aria-label="Walk controls">
@@ -51,6 +51,7 @@
             <button type="button" data-walk-direction="forward" aria-label="Move forward">↑</button>
             <button type="button" data-walk-direction="back" aria-label="Move backward">↓</button>
             <button type="button" data-walk-direction="right" aria-label="Move right">→</button>
+            <button type="button" id="crouch" aria-pressed="false" aria-keyshortcuts="C" title="Crouch (C)">Crouch</button>
           </div>
         </div>
         <div class="scene-bottom">
@@ -181,6 +182,6 @@
   </div>
 </dialog>
 <div class="toast" id="toast" role="status" hidden></div>
-<script type="module" src="./app.js?v=17"></script>
+<script type="module" src="./app.js?v=18"></script>
 </body>
 </html>

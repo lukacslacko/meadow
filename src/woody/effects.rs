@@ -1,4 +1,4 @@
-use super::{debris::Litter, unit, Genome, PatchSize, Point, Seed, Soil, WoodyEvents};
+use super::{debris::Litter, unit, Genome, Point, Seed, Soil, WoodyEvents};
 
 // Only occupied cells are merged. Each worker can update an entire plant without
 // locks or modifying the light or resources seen by its neighbours that day.
@@ -49,11 +49,11 @@ impl SoilChanges {
     pub fn obstruct(&mut self, cell: usize, cover: f32) {
         self.cell(cell).obstruction += cover;
     }
-    pub fn shade(&mut self, patch: PatchSize, pos: Point, strength: f32) {
-        if patch.contains(pos.x, pos.z) {
-            let cell = self.cell(patch.cell(pos.x, pos.z));
+    pub fn shade(&mut self, cell: u32, height: f32, strength: f32) {
+        if cell != u32::MAX {
+            let cell = self.cell(cell as usize);
             cell.shade += strength;
-            cell.canopy = cell.canopy.max(pos.y);
+            cell.canopy = cell.canopy.max(height);
         }
     }
     pub fn apply(&mut self, soil: &mut [Soil]) {
@@ -71,7 +71,22 @@ impl SoilChanges {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum LeafEffect {
+    #[default]
+    None,
+    Shed,
+    Shade {
+        ground: u32,
+        shadow: u32,
+        height: f32,
+        strength: f32,
+    },
+}
+
 pub(super) struct TreeDay {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub canopy: Vec<LeafEffect>,
     pub soil: SoilChanges,
     pub litter: Litter,
     pub seeds: Vec<Seed>,
@@ -81,6 +96,8 @@ pub(super) struct TreeDay {
 impl Default for TreeDay {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            canopy: Vec::new(),
             soil: SoilChanges::default(),
             litter: Litter::EMPTY,
             seeds: Vec::new(),
